@@ -34,7 +34,9 @@ async def test_per_action_decisions_preserve_hardware_limits(transport: str) -> 
         caps.for_action("ACT")
 
 
-@pytest.mark.parametrize("firmware", ["", "3.008", "1.064 ", "IC: 1.064"])
+@pytest.mark.parametrize(
+    "firmware", ["", "3.008", "1.064 ", "IC: 1.0640", "ICWEB:2021-10-19 1.064"]
+)
 async def test_cached_rejection_has_same_reason_as_writer(firmware: str) -> None:
     controller, connection = make_controller(firmware=firmware)
     caps = controller.get_light_group_capabilities("GROUP")
@@ -94,3 +96,11 @@ async def test_cached_eligibility_does_not_skip_fresh_preflight() -> None:
     with pytest.raises(ICError, match="mandatory SERVICE"):
         await controller.run_light_group_sync("GROUP")
     assert [call.command for call in connection.calls] == ["GetParamList"]
+
+
+async def test_real_panel_ver_is_validated() -> None:
+    """#134: the raw VER reported by real firmware 1.064 panels is eligible."""
+    controller, connection = make_controller(firmware="IC: 1.064 , ICWEB:2021-10-19 1.007")
+    caps = controller.get_light_group_capabilities("GROUP")
+    assert caps.validated_actions == {LightGroupAction.SYNC}
+    assert connection.calls == []

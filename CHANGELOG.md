@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Color Sync was never available on real firmware 1.064 panels. Both firmware
+  gates (the cached capability check and the fresh preflight) compared the
+  raw SYSTEM `VER` (`IC: 1.064 , ICWEB:2021-10-19 1.007`) to `1.064`. They now
+  compare the parsed IC version. Only a leading `IC:` field or an exact bare
+  version is accepted, so `IC: 1.0640`, `ICWEB:... 1.064` and surrounding
+  text still fail closed. Every other Sync gate and the phase-aware errors
+  are unchanged (#134).
+
 ### Documentation
 
 - Correct `docs/LIGHT_COLOR_STATE.md` with owner-authorized device results

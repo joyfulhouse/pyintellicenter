@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -27,6 +28,27 @@ SYNC_ACTION_DEADLINE_SECONDS = 60.0
 SYNC_POST_TERMINAL_OBSERVATION_SECONDS = 60.0
 MAX_PREBASELINE_NOTIFICATIONS = 1000
 SUPPORTED_FIRMWARE = "1.064"
+# Real panels report SYSTEM VER as e.g. "IC: 1.064 , ICWEB:2021-10-19 1.007"
+# (#134). Only a leading "IC:" field or an exact bare version is accepted; any
+# other shape parses to None and fails the gate closed.
+_IC_FIELD_VERSION = re.compile(r"IC:[ ]*([0-9]+\.[0-9]+)[ ]*(?:,.*)?", re.DOTALL)
+_BARE_VERSION = re.compile(r"[0-9]+\.[0-9]+")
+
+
+def parse_ic_version(ver: object) -> str | None:
+    """Return the IntelliCenter firmware version from a raw SYSTEM ``VER``.
+
+    ``"IC: 1.064 , ICWEB:2021-10-19 1.007"`` and ``"1.064"`` both give
+    ``"1.064"``. Anything else, including a missing ``IC:`` field before a
+    web-client version, extra digits, or surrounding text, gives ``None``.
+    """
+    if not isinstance(ver, str):
+        return None
+    if match := _IC_FIELD_VERSION.fullmatch(ver):
+        return match.group(1)
+    return ver if _BARE_VERSION.fullmatch(ver) else None
+
+
 SUPPORTED_CHILD_SUBTYPE = "GLOW"
 SUPPORTED_CHILD_COUNT = 2
 ACTION_FLAGS = ("SYNC", "SET", "SWIM")
@@ -144,7 +166,7 @@ def _cached_optional(obj: Any, key: str) -> str | None:
 def build_topology(controller: _CircuitGroupMixin, group_objnam: str) -> LightGroupTopology:
     """Build and validate the exact cached action topology without I/O."""
     system_info = controller._system_info
-    if system_info is None or system_info.sw_version != SUPPORTED_FIRMWARE:
+    if system_info is None or parse_ic_version(system_info.sw_version) != SUPPORTED_FIRMWARE:
         raise ICLightGroupCapabilityError(
             LightGroupCapabilityReason.UNSUPPORTED_FIRMWARE,
             "Color Sync requires exact cached firmware 1.064",
@@ -414,7 +436,10 @@ def validate_initial_projection(
     topology: LightGroupTopology,
 ) -> Literal["ON", "OFF"]:
     """Validate the uniform prestate and return it."""
-    if projection.system.version != SUPPORTED_FIRMWARE or projection.system.service != "AUTO":
+    if (
+        parse_ic_version(projection.system.version) != SUPPORTED_FIRMWARE
+        or projection.system.service != "AUTO"
+    ):
         raise ICError("Color Sync fresh firmware/service gate failed")
     if any(
         (group.sync, group.set_value, group.swim) != ("OFF", "OFF", "OFF")
