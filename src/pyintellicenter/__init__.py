@@ -158,6 +158,7 @@ from .controller import (
     ICConnectionHandlerCallbacks,
     ICConnectionMetrics,
     ICModelController,
+    ICOutage,
     ICSystemInfo,
 )
 from .discovery import (
@@ -203,7 +204,7 @@ from .types import (
     ResponseMessage,
 )
 
-__version__ = "0.3.2"
+__version__ = "0.3.3"
 
 __all__ = [
     # Version
@@ -236,6 +237,7 @@ __all__ = [
     "ICConnectionHandler",
     "ICConnectionHandlerCallbacks",
     "ICConnectionMetrics",
+    "ICOutage",
     "ICSystemInfo",
     # Firmware observations
     "FirmwareUpdateCapability",

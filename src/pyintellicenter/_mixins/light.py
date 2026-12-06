@@ -46,8 +46,10 @@ class _LightMixin(_MixinBase):
         """Set the color effect for a color-capable light.
 
         Note: IntelliCenter uses ACT (action) attribute to set effects,
-        while USE attribute reflects the current state. The effect change
-        propagates to USE after IntelliCenter processes the command.
+        while USE records the last commanded effect. The effect change
+        propagates to USE after IntelliCenter processes the command. USE is
+        not measured from the fixture: after a power interruption a GloBrite
+        light can show a different colour (docs/LIGHT_COLOR_STATE.md).
 
         Args:
             objnam: Object name of the light
@@ -69,7 +71,10 @@ class _LightMixin(_MixinBase):
         return await self._queue_property_change(objnam, {ACT_ATTR: effect})
 
     def get_light_effect(self, objnam: str) -> str | None:
-        """Get the current color effect for a light.
+        """Get the last commanded color effect (``USE``) for a light.
+
+        This is the panel's record, not a measurement of the fixture; see
+        docs/LIGHT_COLOR_STATE.md.
 
         Args:
             objnam: Object name of the light

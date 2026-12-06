@@ -19,6 +19,7 @@ import math
 import time
 from bisect import bisect_right
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, runtime_checkable
 
 from ._mixins import (
@@ -295,6 +296,33 @@ class ICConnectionMetrics:
             f"ICConnectionMetrics(sent={self.requests_sent}, "
             f"completed={self.requests_completed}, failed={self.requests_failed})"
         )
+
+
+@dataclass(frozen=True)
+class ICOutage:
+    """One completed transport outage, as seen by :class:`ICConnectionHandler`.
+
+    An outage starts at the first disconnect of an established connection and
+    ends when a reconnect attempt succeeds. It describes the *client's* view of
+    the link only: IntelliCenter firmware 1.064 exposes no boot counter,
+    uptime, or session epoch (see ``docs/LIGHT_COLOR_STATE.md``), so an outage
+    cannot be classified as a panel reboot/power loss versus a network
+    interruption. Consumers that hold state the panel cannot re-measure (for
+    example GloBrite colour position) should treat *any* outage as a possible
+    panel restart, optionally thresholding on :attr:`duration`.
+
+    Attributes:
+        disconnected_at: Wall-clock UTC time the disconnect was observed.
+        reconnected_at: Wall-clock UTC time the reconnect completed.
+        duration: Elapsed seconds between the two, from the monotonic clock
+            (unaffected by wall-clock adjustments).
+        reconnect_attempts: Failed attempts before the successful one.
+    """
+
+    disconnected_at: datetime
+    reconnected_at: datetime
+    duration: float
+    reconnect_attempts: int
 
 
 @dataclass
@@ -2063,6 +2091,11 @@ class ICConnectionHandler:
         self._failure_count = 0
         self._last_failure_time: float | None = None
 
+        # Outage bookkeeping (see ICOutage / last_outage)
+        self._outage_started: tuple[datetime, float] | None = None
+        self._outage_failures = 0
+        self._last_outage: ICOutage | None = None
+
         # Set callbacks on controller
         controller.set_disconnected_callback(self._on_disconnect)
 
@@ -2107,6 +2140,20 @@ class ICConnectionHandler:
         running loop). ``start()`` clears ``_stopped`` again.
         """
         return not self._stopped and (self._is_connected or self._controller.connected)
+
+    @property
+    def last_outage(self) -> ICOutage | None:
+        """Return the most recent completed outage, or ``None`` if none yet.
+
+        Set immediately before ``on_reconnected`` fires, so the callback can
+        read it. The initial connection (``on_started``) is not an outage, and
+        an outage still in progress is not reported. ``stop()`` discards an
+        in-progress outage but keeps the last completed one.
+
+        This cannot distinguish a panel reboot from a network interruption;
+        see :class:`ICOutage`.
+        """
+        return self._last_outage
 
     async def start(self) -> None:
         """Start the connection handler.
@@ -2157,6 +2204,7 @@ class ICConnectionHandler:
         """
         self._stopped = True
         self._is_connected = False
+        self._outage_started = None
         if self._starter_task:
             self._starter_task.cancel()
             self._starter_task = None
@@ -2332,8 +2380,10 @@ class ICConnectionHandler:
 
                     if self._first_time:
                         self._first_time = False
+                        self._outage_started = None
                         self._invoke_callback(self.on_started, self._controller)
                     elif not was_connected:
+                        self._complete_outage()
                         self._invoke_callback(self.on_reconnected, self._controller)
                     if first_attempt is not None and not first_attempt.done():
                         first_attempt.set_result(None)
@@ -2349,6 +2399,8 @@ class ICConnectionHandler:
                     self._failure_count += 1
                     self._last_failure_time = time.monotonic()
                     self._controller._metrics.reconnect_attempts += 1
+                    if self._outage_started is not None:
+                        self._outage_failures += 1
 
                     if isinstance(err, _EXPECTED_START_ERRORS):
                         _LOGGER.error(
@@ -2388,6 +2440,11 @@ class ICConnectionHandler:
             return
 
         _LOGGER.warning("Disconnected from %s: %s", controller.host, exc)
+        # Several disconnect paths can fire for one dead connection; only the
+        # first (while the outage is not yet open) marks its start.
+        if self._outage_started is None and not self._first_time:
+            self._outage_started = (datetime.now(UTC), time.monotonic())
+            self._outage_failures = 0
         self._is_connected = False
 
         # Debounced disconnect notification
@@ -2402,6 +2459,21 @@ class ICConnectionHandler:
         if not self._starter_task or self._starter_task.done():
             self._starter_task = asyncio.create_task(self._starter(self._time_between_reconnects))
             self._starter_task.add_done_callback(self._on_starter_task_done)
+
+    def _complete_outage(self) -> None:
+        """Close the open outage (if any) into ``last_outage``."""
+        started = self._outage_started
+        self._outage_started = None
+        if started is None:
+            return
+        disconnected_at, started_mono = started
+        self._last_outage = ICOutage(
+            disconnected_at=disconnected_at,
+            reconnected_at=datetime.now(UTC),
+            duration=max(0.0, time.monotonic() - started_mono),
+            reconnect_attempts=self._outage_failures,
+        )
+        self._outage_failures = 0
 
     async def _delayed_disconnect(
         self, controller: ICBaseController, exc: Exception | None

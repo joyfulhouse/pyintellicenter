@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-06
+
+### Changed
+
+- Promote 0.3.3b1 to stable without code changes after the IntelliCenter
+  3.13.0b1 production soak. Firmware 1.064, local TCP, HA 2026.12.0, about
+  9.5 hours from 2026-12-06 06:33 UTC. The integration reloaded cleanly
+  across five HA restarts with zero failed requests. No panel outage
+  occurred during the soak, so the `last_outage` reconnect path was covered
+  by unit tests only, not exercised on hardware.
+
+## [0.3.3b1] - 2026-12-06
+
+### Added
+
+- `ICConnectionHandler.last_outage` / `ICOutage`: the most recent completed
+  transport outage (UTC disconnect/reconnect times, monotonic duration, failed
+  attempts), set before `on_reconnected` fires. Firmware 1.064 exposes no
+  boot/uptime signal, so an outage cannot be classified as a panel restart
+  versus a network interruption; consumers should treat any outage as a
+  possible restart (#132).
+
+### Documentation
+
+- `docs/LIGHT_COLOR_STATE.md`: `USE` is the last commanded effect, not a
+  measurement; restart detectability; what a successful Color Sync guarantees
+  for children with different `USE`; why the children-ON/parent-OFF prestate
+  stays rejected, plus the turn-off-first recovery procedure; and the
+  authorization-gated device runs that would close the open questions (#132).
+  Every Sync gate and phase-aware error semantic is unchanged.
+
 ## [0.3.2] - 2026-10-26
 
 ### Added
@@ -953,7 +984,9 @@ First stable release of pyintellicenter.
 - `orjson` for fast JSON serialization
 - Python 3.11+ required
 
-[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3b1...v0.3.3
+[0.3.3b1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.2...v0.3.3b1
 [0.3.2]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.0b1...v0.3.0
