@@ -205,11 +205,11 @@ def _entry(objnam: str, **params: str) -> dict[str, Any]:
     return {"objnam": objnam, "params": params}
 
 
-def make_projection(status: str) -> dict[str, Any]:
+def make_projection(status: str, version: str = "1.064") -> dict[str, Any]:
     """Build one complete hardware-shaped wildcard projection."""
     return {
         "objectList": [
-            _entry("SYS", OBJTYP="SYSTEM", VER="1.064", SERVICE="AUTO"),
+            _entry("SYS", OBJTYP="SYSTEM", VER=version, SERVICE="AUTO"),
             _entry(
                 "GROUP",
                 OBJTYP="CIRCUIT",
@@ -275,8 +275,8 @@ def make_projection(status: str) -> dict[str, Any]:
     }
 
 
-def final_projection(status: str) -> dict[str, Any]:
-    projection = make_projection(status)
+def final_projection(status: str, version: str = "1.064") -> dict[str, Any]:
+    projection = make_projection(status, version)
     for entry in projection["objectList"]:
         if entry["objnam"] in {"GROUP", "CHILD_A", "CHILD_B"}:
             entry["params"]["STATUS"] = "ON"
@@ -311,7 +311,11 @@ def make_controller(
 ) -> tuple[ICModelController, ScriptedConnection]:
     controller = make_cached_controller(status, firmware=firmware)
     connection = ScriptedConnection(
-        [make_projection(status), settled or make_projection(status), final_projection(status)],
+        [
+            make_projection(status, firmware),
+            settled or make_projection(status, firmware),
+            final_projection(status, firmware),
+        ],
         action_frames=frames if frames is not None else action_frames(status),
     )
     controller._connection = connection  # type: ignore[assignment]
@@ -388,7 +392,20 @@ async def test_run_light_group_sync_happy_path(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("firmware", ["", "IC: 1.064", "1.064 ", "1.064-build", "3.008"])
+@pytest.mark.parametrize(
+    "firmware",
+    [
+        "",
+        "1.064 ",
+        "1.064-build",
+        "3.008",
+        "IC: 1.0640",
+        "IC: 3.008 , ICWEB:2021-10-19 1.064",
+        "ICWEB:2021-10-19 1.064",
+        "IC: 1.064junk",
+        "build IC: 1.064",
+    ],
+)
 async def test_cached_firmware_gate_rejects_before_io(firmware: str) -> None:
     controller, connection = make_controller(firmware=firmware)
 
@@ -2449,3 +2466,64 @@ async def test_simultaneous_ack_and_failing_notification_records_ack_metadata(
     assert raised.value.onset_seen is False
     assert connection.observers == []
     assert len([call for call in connection.calls if call.command == "SetParamList"]) == 1
+
+
+REAL_VER = "IC: 1.064 , ICWEB:2021-10-19 1.007"
+
+
+@pytest.mark.parametrize(
+    ("raw", "parsed"),
+    [
+        ("1.064", "1.064"),
+        (REAL_VER, "1.064"),
+        ("IC: 1.064", "1.064"),
+        ("IC:1.064,ICWEB:x", "1.064"),
+        ("IC: 1.0640", "1.0640"),
+        ("IC: 3.008 , ICWEB:2021-10-19 1.064", "3.008"),
+        ("ICWEB:2021-10-19 1.064", None),
+        ("IC: 1.064junk", None),
+        ("build IC: 1.064", None),
+        ("1.064 ", None),
+        ("", None),
+        ("VER", None),
+        (None, None),
+        (1.064, None),
+    ],
+)
+def test_parse_ic_version(raw: object, parsed: str | None) -> None:
+    """#134: only a leading IC: field or an exact bare version is accepted."""
+    assert light_group.parse_ic_version(raw) == parsed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["OFF", "ON"])
+async def test_real_panel_ver_passes_both_firmware_gates(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """#134: the real VER format reaches dispatch with every other gate intact."""
+    controller, connection = make_controller(status, firmware=REAL_VER)
+    monkeypatch.setattr(light_group, "SUBSCRIPTION_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(light_group, "SYNC_POST_TERMINAL_OBSERVATION_SECONDS", 0)
+
+    ack = await controller.run_light_group_sync("GROUP")
+
+    assert ack is connection.action_response
+    assert [call.command for call in connection.calls] == [
+        "GetParamList",
+        "RequestParamList",
+        "GetParamList",
+        "SetParamList",
+        "GetParamList",
+    ]
+
+
+@pytest.mark.parametrize(
+    "fresh",
+    ["IC: 1.0640", "IC: 3.008 , ICWEB:2021-10-19 1.064", "ICWEB:2021-10-19 1.064", "1.064 "],
+)
+def test_fresh_gate_rejects_other_real_shaped_versions(fresh: str) -> None:
+    controller = make_cached_controller(firmware=REAL_VER)
+    topology = light_group.build_topology(controller, "GROUP")
+    projection = light_group.parse_projection(make_projection("OFF", fresh), topology)
+    with pytest.raises(ICError, match="firmware"):
+        light_group.validate_initial_projection(projection, topology)

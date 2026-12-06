@@ -289,3 +289,11 @@ def test_malformed_cli_input_returns_json_failure(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert json.loads(result.stdout)["accepted"] is False
     assert result.stderr == ""
+
+
+def test_real_panel_ver_capture_is_accepted(capture: dict[str, Any]) -> None:
+    """#134: the same capture with the real VER format passes both gates."""
+    real = "IC: 1.064 , ICWEB:2021-10-19 1.007"
+    text = json.dumps(capture).replace('"VER": "1.064"', f'"VER": "{real}"')
+    assert real in text
+    assert validate_light_group_capture(json.loads(text)).accepted
