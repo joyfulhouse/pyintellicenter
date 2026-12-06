@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ICConnectionHandler.last_outage` / `ICOutage`: the most recent completed
+  transport outage (UTC disconnect/reconnect times, monotonic duration, failed
+  attempts), set before `on_reconnected` fires. Firmware 1.064 exposes no
+  boot/uptime signal, so an outage cannot be classified as a panel restart
+  versus a network interruption; consumers should treat any outage as a
+  possible restart (#132).
+
+### Documentation
+
+- `docs/LIGHT_COLOR_STATE.md`: `USE` is the last commanded effect, not a
+  measurement; restart detectability; what a successful Color Sync guarantees
+  for children with different `USE`; why the children-ON/parent-OFF prestate
+  stays rejected, plus the turn-off-first recovery procedure; and the
+  authorization-gated device runs that would close the open questions (#132).
+  Every Sync gate and phase-aware error semantic is unchanged.
+
 ## [0.3.2] - 2026-10-26
 
 ### Added

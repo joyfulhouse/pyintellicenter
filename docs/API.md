@@ -457,6 +457,12 @@ Methods and properties:
   `ICModelController.subscribe()` on the managed controller and returns the
   unsubscribe callable (see "Per-object subscriptions" above). Raises
   `TypeError` if the managed controller is not an `ICModelController`.
+- `handler.last_outage` — the most recent completed outage as a frozen
+  `ICOutage(disconnected_at, reconnected_at, duration, reconnect_attempts)`
+  (UTC datetimes, monotonic seconds), or `None`. Set before `on_reconnected`
+  fires; the initial connection is not an outage. Firmware 1.064 offers no way
+  to tell a panel restart from a network interruption, so treat any outage as
+  a possible restart (see [LIGHT_COLOR_STATE.md](LIGHT_COLOR_STATE.md)).
 
 Callback signatures:
 

@@ -158,6 +158,7 @@ from .controller import (
     ICConnectionHandlerCallbacks,
     ICConnectionMetrics,
     ICModelController,
+    ICOutage,
     ICSystemInfo,
 )
 from .discovery import (
@@ -236,6 +237,7 @@ __all__ = [
     "ICConnectionHandler",
     "ICConnectionHandlerCallbacks",
     "ICConnectionMetrics",
+    "ICOutage",
     "ICSystemInfo",
     # Firmware observations
     "FirmwareUpdateCapability",

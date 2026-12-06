@@ -50,6 +50,11 @@ pre-dispatch failure; post-dispatch `ICLightGroupError` certainty/phase semantic
 are unchanged. Set/Swim have no production writer. There is no member-position
 writer or inferred finite position table.
 
+For what a successful Sync guarantees about each child's `USE`, why the
+children-ON/parent-OFF prestate stays rejected, and the turn-off-first recovery
+procedure for individually driven children, see
+[LIGHT_COLOR_STATE.md](LIGHT_COLOR_STATE.md).
+
 ## Why the app builders do not expand support
 
 The prior hardware investigation ([intellicenter #93 closing comment][prior])
