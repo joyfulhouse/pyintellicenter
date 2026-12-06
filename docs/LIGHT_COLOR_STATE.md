@@ -18,7 +18,7 @@ physical colour of a colour light. Statements are labelled by their source:
 | `USE` | The panel's record of the last effect commanded for that circuit. The panel has no feedback path from a GloBrite fixture. | read, field report |
 | `ACT` | The write-only command channel (`set_light_effect()` writes `ACT`). At rest both GLOW children read `65535`. A `LITSHO` parent at rest kept its last token (`ROMAN`). | read |
 | `STATUS` | Relay/circuit state as commanded by the panel, not a measurement of light output. | code |
-| `LIMIT` | Present on both GLOW children with different small integers. Meaning unknown, so the library does not interpret it. | read |
+| `LIMIT` | Small integer on GLOW children that changed with `USE` in the one observed effect change (see Settle time). Meaning unknown, so the library does not interpret it. | read |
 
 Consequences:
 
@@ -124,13 +124,27 @@ use.
 ## Settle time after `ACT`
 
 **Unverified. No constant is provided.** The panel acknowledges an `ACT`
-write and later reports the new `USE` by notification. The timing of that
-report has not been captured. GloBrite fixtures change colour
-through relay power sequencing, and no protocol field reports when that
-sequence ends. Until a physical capture measures it, consumers should not
-send `STATUS=OFF` or another `ACT` to the same light within seconds of an
-`ACT`. In particular, avoid "set effect, then turn off about 1 s later" as a
-way to pre-load the next colour.
+write and later reports the new `USE` by notification. One passive
+observation (read-only subscription, 2026-12-06, a consumer automation
+changing a GLOW child from `REDR` to `SSET` while `ON`):
+
+| Elapsed | Notification for the child |
+| --- | --- |
+| 0 s | `STATUS=ON` (already on: the consumer's turn-on echo) |
+| 57.0 s | `ACT=65535`, `USE=SSET`, `LIMIT` 4 → 10 |
+
+The consumer writes `ACT` before `STATUS`, so the `USE` report came at least
+57 s after the effect command. This suggests that the panel publishes `USE`
+only after it finishes the colour sequence, and that `ACT` returning to
+`65535` marks completion. One unsolicited sample does not establish this.
+`LIMIT` changed along with `USE`. Its meaning is still unknown.
+
+GloBrite fixtures change colour through relay power sequencing. No protocol
+field is known to report when that sequence ends, unless the `ACT=65535`/`USE` notification above proves to be
+that signal. Until a capture confirms it, consumers should not send
+`STATUS=OFF` or another `ACT` to the same light before that notification
+arrives (about a minute in the one sample). In particular, avoid "set
+effect, then turn off about 1 s later" as a way to pre-load the next colour.
 
 ## Device runs that need owner authorization
 
@@ -148,8 +162,9 @@ rules cover:
 2. **Settle time (answers ACT settle time).** One child, `STATUS=ON`, single
    `ACT` change, then filmed until the colour is stable. Repeat with
    `STATUS=OFF` sent at 1 s, 5 s and 15 s after `ACT`, then turn on and
-   record which colour appears. One run per offset; never retry an uncertain
-   write.
+   record which colour appears. Record the `ACT=65535`/`USE` notification
+   time in every run to test whether it marks physical completion. One run
+   per offset; never retry an uncertain write.
 3. **Restart signal (answers restart detection).** A controlled panel power
    cycle with a read-only subscription to `SYSTEM`, `SYSTIM`, the light
    circuits and `OBJTYP=STATUS`, capturing every frame until 5 minutes after
