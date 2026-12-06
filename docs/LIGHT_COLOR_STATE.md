@@ -115,10 +115,11 @@ unchanged.
    current `USE` is ignored by the panel, and Sync leaves each child's `USE`
    unchanged, so re-sending each child's effect after Sync does nothing.
 
-> As of 0.3.3 the Sync firmware gate compares the raw `VER`
-> (`IC: 1.064 , ICWEB:...` on real panels) to `1.064`, so Sync is refused
-> before dispatch on real hardware (#134). Until that is fixed, the
-> re-sequence below is the only working recovery.
+> Up to 0.3.3, the Sync firmware gate compared the raw `VER`
+> (`IC: 1.064 , ICWEB:...` on real panels) to `1.064`, so Sync was refused
+> before dispatch on real hardware. 0.3.4 parses the IC version (#134). The
+> physical result of Sync on these fixtures is still unverified (run 1). The
+> re-sequence below remains the measured recovery.
 
 Because step 1 needs the lights off, this suits a scheduled night-time or
 after-use maintenance window. It cannot run silently while the lights are in

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-06
+
 ### Fixed
 
 - Color Sync was never available on real firmware 1.064 panels. Both firmware
@@ -1006,7 +1008,8 @@ First stable release of pyintellicenter.
 - `orjson` for fast JSON serialization
 - Python 3.11+ required
 
-[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3b1...v0.3.3
 [0.3.3b1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.2...v0.3.3b1
 [0.3.2]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.1...v0.3.2
