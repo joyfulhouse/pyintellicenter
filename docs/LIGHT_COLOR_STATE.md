@@ -18,7 +18,7 @@ physical colour of a colour light. Statements are labelled by their source:
 | `USE` | The panel's record of the last effect commanded for that circuit. The panel has no feedback path from a GloBrite fixture. | read, field report |
 | `ACT` | The write-only command channel (`set_light_effect()` writes `ACT`). At rest both GLOW children read `65535`. A `LITSHO` parent at rest kept its last token (`ROMAN`). | read |
 | `STATUS` | Relay/circuit state as commanded by the panel, not a measurement of light output. | code |
-| `LIMIT` | Small integer on GLOW children that changed with `USE` in the one observed effect change (see Settle time). Meaning unknown, so the library does not interpret it. | read |
+| `LIMIT` | Small integer on GLOW children that changes together with `USE` (see Settle time). Meaning unknown, so the library does not interpret it. | read |
 
 Consequences:
 
@@ -110,41 +110,52 @@ unchanged.
    phase-aware certainty. Never retry an uncertain run.
 3. On success all three are `ON`. Turn the **parent** off. The #93 restores
    used parent `STATUS=OFF` to return parent and both children to `OFF`.
-4. Turn each child on with its effect, one at a time, with a pause between
-   commands. Because Sync keeps each child's `USE`, re-sending the same
-   effect may produce no `USE` change notification. Wait for the command's
-   response, not for an echo. It is **unverified** whether the panel
-   re-sequences a fixture when `ACT` equals the current `USE` (see run 1
-   below). If it does not, send a different effect first.
+4. Re-sequence each child through a **different** effect, then its own
+   effect, waiting at least 30 s after each (see below). Re-sending a child's
+   current `USE` is ignored by the panel, and Sync leaves each child's `USE`
+   unchanged, so re-sending each child's effect after Sync does nothing.
+
+> As of 0.3.3 the Sync firmware gate compares the raw `VER`
+> (`IC: 1.064 , ICWEB:...` on real panels) to `1.064`, so Sync is refused
+> before dispatch on real hardware (#134). Until that is fixed, the
+> re-sequence below is the only working recovery.
 
 Because step 1 needs the lights off, this suits a scheduled night-time or
 after-use maintenance window. It cannot run silently while the lights are in
 use.
 
-## Settle time after `ACT`
+## Settle time after `ACT` and repairing a desync
 
-**Unverified. No constant is provided.** The panel acknowledges an `ACT`
-write and later reports the new `USE` by notification. One passive
-observation (read-only subscription, 2026-12-06, a consumer automation
-changing a GLOW child from `REDR` to `SSET` while `ON`):
+Measured on firmware 1.064 with owner authorization on 2026-12-06 (#132).
+Commands were sent through Home Assistant. The physical colour came from a
+camera. Each run was done once.
 
-| Elapsed | Notification for the child |
+| Observation | Result |
 | --- | --- |
-| 0 s | `STATUS=ON` (already on: the consumer's turn-on echo) |
-| 57.0 s | `ACT=65535`, `USE=SSET`, `LIMIT` 4 → 10 |
+| `USE` notification | 0.4–1.1 s after the `ACT` write, long before the fixture changes. It is **not** a completion signal |
+| Physical change, every effect tried (GLOW) | About 16 s: dark (+1–5 s), **old** colour (+6–7 s), dark (+8–15 s), new colour from about +16 s |
+| `STATUS=OFF` at +1 s or +5 s, then a plain on | Fixture shows the **old** colour while `USE` shows the new one (desync) |
+| `STATUS=OFF` at +15 s or +30 s, then a plain on | New colour (OK) |
+| Plain `STATUS=ON` | Resumes the colour the fixture physically holds. It does not re-sequence |
+| `ACT` equal to current `USE` | Ignored: no power sequence. It cannot repair a desync |
+| `ACT` different from current `USE` | Full sequence to an **absolute** colour. It repairs a desync |
 
-The consumer writes `ACT` before `STATUS`, so the `USE` report came at least
-57 s after the effect command. This suggests that the panel publishes `USE`
-only after it finishes the colour sequence, and that `ACT` returning to
-`65535` marks completion. One unsolicited sample does not establish this.
-`LIMIT` changed along with `USE`. Its meaning is still unknown.
+Consumer guidance:
 
-GloBrite fixtures change colour through relay power sequencing. No protocol
-field is known to report when that sequence ends, unless the `ACT=65535`/`USE` notification above proves to be
-that signal. Until a capture confirms it, consumers should not send
-`STATUS=OFF` or another `ACT` to the same light before that notification
-arrives (about a minute in the one sample). In particular, avoid "set
-effect, then turn off about 1 s later" as a way to pre-load the next colour.
+- Wait **at least 30 s** after an `ACT` before `STATUS=OFF` or another
+  `ACT` on the same GLOW light. The cutoff was about 15 s. The library
+  provides no constant and does not enforce this wait.
+- To repair one light, turn it on, write a different effect, wait at least
+  30 s, write the desired effect, and wait at least 30 s.
+
+An earlier passive observation in this document described a `USE` report
+about 57 s after an effect command. In that case the command itself came
+about a minute after the turn-on it was compared with. That reading is
+withdrawn.
+
+`LIMIT` on GLOW children changes together with `USE` (REDR=4, ROMAN=7,
+SSET=10, BLUER=2). Its meaning is unknown, and the library does not
+interpret it.
 
 ## Device runs that need owner authorization
 
@@ -159,7 +170,7 @@ rules cover:
    effect, then with `ACT` equal to its current `USE`, recording physical
    colour each time. This answers whether each child shows
    its own `USE`, the parent's, or a fixed start colour.
-2. **Settle time (answers ACT settle time).** One child, `STATUS=ON`, single
+2. **Done 2026-12-06 (see above).** **Settle time (answers ACT settle time).** One child, `STATUS=ON`, single
    `ACT` change, then filmed until the colour is stable. Repeat with
    `STATUS=OFF` sent at 1 s, 5 s and 15 s after `ACT`, then turn on and
    record which colour appears. Record the `ACT=65535`/`USE` notification
