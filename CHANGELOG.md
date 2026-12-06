@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-06
+
+### Changed
+
+- Promote 0.3.3b1 to stable without code changes after the IntelliCenter
+  3.13.0b1 production soak. Firmware 1.064, local TCP, HA 2026.12.0, about
+  9.5 hours from 2026-12-06 06:33 UTC. The integration reloaded cleanly
+  across five HA restarts with zero failed requests. No panel outage
+  occurred during the soak, so the `last_outage` reconnect path was covered
+  by unit tests only, not exercised on hardware.
+
 ## [0.3.3b1] - 2026-12-06
 
 ### Added
@@ -973,7 +984,8 @@ First stable release of pyintellicenter.
 - `orjson` for fast JSON serialization
 - Python 3.11+ required
 
-[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3b1...HEAD
+[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3b1...v0.3.3
 [0.3.3b1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.2...v0.3.3b1
 [0.3.2]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.0...v0.3.1
