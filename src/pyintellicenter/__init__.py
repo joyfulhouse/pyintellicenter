@@ -204,7 +204,7 @@ from .types import (
     ResponseMessage,
 )
 
-__version__ = "0.3.2"
+__version__ = "0.3.3b1"
 
 __all__ = [
     # Version

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3b1] - 2026-12-06
+
 ### Added
 
 - `ICConnectionHandler.last_outage` / `ICOutage`: the most recent completed
@@ -971,7 +973,8 @@ First stable release of pyintellicenter.
 - `orjson` for fast JSON serialization
 - Python 3.11+ required
 
-[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3b1...HEAD
+[0.3.3b1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.2...v0.3.3b1
 [0.3.2]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.0b1...v0.3.0
