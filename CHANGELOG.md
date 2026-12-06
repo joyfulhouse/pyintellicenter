@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- Correct `docs/LIGHT_COLOR_STATE.md` with owner-authorized device results
+  (#132):
+  - GLOW `USE` is reported 0.4–1.1 s after `ACT`, not after the physical
+    change, which takes about 16 s. Power off before about 15 s desyncs the
+    fixture. Wait at least 30 s.
+  - An `ACT` equal to the current `USE` is ignored. A different `ACT`
+    repairs a desync.
+  - The earlier "about 57 s" reading is withdrawn.
+  - Sync is refused on real hardware because of the `VER` gate (#134).
+
 ## [0.3.3] - 2026-12-06
 
 ### Changed
