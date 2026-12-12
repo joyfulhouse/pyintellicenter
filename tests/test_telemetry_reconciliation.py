@@ -363,6 +363,73 @@ async def test_obsolete_readback_cannot_change_model_receipts_or_listeners(clock
             assert not ctrl.connected
 
 
+@pytest.mark.parametrize("interval", [None, 60.0])
+async def test_public_tick_refreshes_without_timer(clock, interval):
+    async with running(clock, interval=interval) as (ctrl, server):
+        assert ctrl.telemetry_reconciliation_running is (interval is not None)
+        server.update_object("body", LSTTMP="66")
+        seen = []
+        ctrl.subscribe(None, lambda _, updates: seen.append(dict(updates)))
+        await ctrl.reconcile_now()
+        assert ctrl.model["body"]["LSTTMP"] == "66"
+        assert seen == [{"body": {"LSTTMP": "66"}}]
+        assert len(server.reads) == 1
+        if interval is not None:
+            assert await clock.tick() == interval
+            assert len(server.reads) == 2
+        await ctrl.stop()
+        assert not ctrl.telemetry_reconciliation_running
+        count = len(server.reads)
+        await ctrl.reconcile_now()
+        assert len(server.reads) == count
+
+
+@pytest.mark.parametrize("boundary", [None, "restart", "stop"])
+async def test_manual_tick_serializes_with_worker_and_drops_obsolete_calls(clock, boundary):
+    async with running(clock) as (ctrl, server):
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = ctrl.send_cmd
+
+        async def delayed(cmd, extra=None):
+            if not entered.is_set():
+                entered.set()
+                await release.wait()
+                return {"objectList": [{"objnam": "air", "params": {"SOURCE": "999"}}]}
+            return await original(cmd, extra)
+
+        ctrl.send_cmd = AsyncMock(side_effect=delayed)
+        first = asyncio.create_task(ctrl.reconcile_now())
+        await asyncio.wait_for(entered.wait(), 3)
+        second = asyncio.create_task(ctrl.reconcile_now())
+        clock.advance()
+        await asyncio.sleep(0)
+        assert not second.done()
+        assert ctrl.send_cmd.await_count == 1
+        if boundary == "restart":
+            await ctrl.start()
+            await clock.paused()
+        elif boundary == "stop":
+            await ctrl.stop()
+        release.set()
+        await asyncio.gather(first, second)
+        if boundary is None:
+            await clock.paused()
+        assert len(server.reads) == (2 if boundary is None else 0)
+        assert ctrl.model["air"]["SOURCE"] == "70"
+
+
+async def test_manual_failure_propagates_and_next_tick_can_run(clock):
+    async with running(clock) as (ctrl, server):
+        original = ctrl.send_cmd
+        ctrl.send_cmd = AsyncMock(side_effect=ICCommandError("500"))
+        with pytest.raises(ICCommandError):
+            await ctrl.reconcile_now()
+        ctrl.send_cmd = original
+        await ctrl.reconcile_now()
+        assert await clock.tick() == 60
+        assert len(server.reads) == 2
+
+
 async def test_start_stop_and_disable_own_exactly_one_worker(clock):
     """Repeated public start replaces its worker; stop awaits it; disabled callers never spawn it."""
     async with running(clock) as (ctrl, server):

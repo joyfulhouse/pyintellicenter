@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ICModelController.reconcile_now()` runs one telemetry batch on demand;
+  `telemetry_reconciliation_running` reports periodic worker state (#131).
+
 ## [0.3.4] - 2026-12-06
 
 ### Fixed
