@@ -14,6 +14,8 @@ Documentation for pyintellicenter.
 | Document | Description |
 |---|---|
 | [API.md](API.md) | Detailed API reference for all public classes and functions |
+| [PENTAIR_APP_LOCAL_PROTOCOL.md](PENTAIR_APP_LOCAL_PROTOCOL.md) | Decompiled Android app evidence for local discovery, WebSocket messages, subscriptions, and equipment actions |
+| [APK_REVERSE_ENGINEERING.md](APK_REVERSE_ENGINEERING.md) | Reproduce APK/Hermes analysis, trace evidence, and avoid decompiler interpretation errors |
 | [ADVANCED_CONFIGURATION.md](ADVANCED_CONFIGURATION.md) | Advanced-setting schema gaps, device evidence and partial-save reconciliation requirements |
 | [ALERT_PREFERENCES.md](ALERT_PREFERENCES.md) | Alert-preference evidence gaps, readback requirements and metadata/offline policy |
 | [FDR_EVENTS.md](FDR_EVENTS.md) | Offline typed FDR observations and local/HA evidence gates |

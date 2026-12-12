@@ -34,7 +34,7 @@ Consequences:
 
 ## Panel restart versus network reconnect
 
-**Not detectable on firmware 1.064 from any field the library can read.** The
+**No restart indicator was found in the fields checked on firmware 1.064.** The
 read-only probe checked:
 
 | Object | Fields read | Finding |
@@ -75,9 +75,9 @@ What a **successful** `run_light_group_sync()` guarantees (code,
 What is **unverified**: the colour the fixtures physically show after Sync
 when the children's `USE` values differ, and whether the panel re-applies each
 child's `USE` at the next `ON`. The July 2026 Sync captures (#93) recorded
-panel state, not physical colour. The conservative consumer procedure is to
-send each child's effect again after Sync (see below). Do not assume that
-Sync alone restores per-child colours.
+panel state, not physical colour. Neither Sync nor repeating the current
+`USE` is a verified repair. For an individual GLOW light, the measured
+repair uses a **different** effect first (see below); it does not need Sync.
 
 ## Children `ON`, parent `OFF` prestate: stays rejected
 
@@ -99,9 +99,10 @@ state when children are driven individually, is **not** added. Reasons:
 Every Sync gate and the phase-aware `ICLightGroupError` semantics are
 unchanged.
 
-### Recovery procedure for individually driven children
+### If using Color Sync with individually driven children
 
-1. Turn **both** children off. Wait until the panel reports parent and both
+1. Allow at least 30 s after any recent GLOW effect change before turning
+   **both** children off. Wait until the panel reports parent and both
    children `STATUS=OFF` and every group action flag `OFF`.
 2. Check `get_light_group_capabilities(parent)` for `SYNC`, then await
    `run_light_group_sync(parent)`. Allow about 2 minutes: the terminal edge
@@ -110,10 +111,9 @@ unchanged.
    phase-aware certainty. Never retry an uncertain run.
 3. On success all three are `ON`. Turn the **parent** off. The #93 restores
    used parent `STATUS=OFF` to return parent and both children to `OFF`.
-4. Re-sequence each child through a **different** effect, then its own
-   effect, waiting at least 30 s after each (see below). Re-sending a child's
-   current `USE` is ignored by the panel, and Sync leaves each child's `USE`
-   unchanged, so re-sending each child's effect after Sync does nothing.
+4. If a child needs repair, see the individual procedure below. A successful
+   Sync leaves each child's `USE` unchanged; the effect of a same-token
+   write specifically after Sync has not been measured.
 
 > Up to 0.3.3, the Sync firmware gate compared the raw `VER`
 > (`IC: 1.064 , ICWEB:...` on real panels) to `1.064`, so Sync was refused
@@ -160,8 +160,8 @@ interpret it.
 
 ## Device runs that need owner authorization
 
-None of the following was run. Each is a live write that the #100 evidence
-rules cover:
+Only run 2 was completed. Runs 1, 3 and 4 still require separate owner
+authorization under the #100 evidence rules:
 
 1. **Sync with differing child `USE` (answers Sync outcome).** Prestate
    all-`OFF`, children `USE` different (for example `REDR` / `ROMAN`).

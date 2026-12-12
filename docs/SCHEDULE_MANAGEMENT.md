@@ -1,6 +1,6 @@
 # Panel schedule management: evidence and delivery contract
 
-Status as of 2026-10-25: configuration writes are **not validated**. Owning
+Configuration writes are **not validated**. Owning
 request: [#99](https://github.com/joyfulhouse/pyintellicenter/issues/99).
 No firmware is currently qualified for schedule create/edit/delete APIs.
 The proposed `ScheduleSpec` and mutation methods in that issue do not exist.
@@ -13,6 +13,15 @@ normalize, convert timezones, or serialize configuration. `STATUS=ON` means
 enabled; `ACT=ON` means running. A missing/malformed status is not evidence
 that a schedule is disabled; `is_schedule_enabled()` is a boolean convenience
 helper, not a three-state observation API.
+
+Reading `STATUS` does not establish a writable toggle. In
+[integration #218](https://github.com/joyfulhouse/intellicenter/issues/218),
+the generic `SETPARAMLIST` write of `STATUS=OFF` did not disable the schedule
+on IC 3.014: it still ran. The integration blocks those writes as of 3.13.2.
+Use the Pentair app instead. Before supporting a toggle, require sanitized
+app request/response captures for both directions and independent fresh
+schedule reads confirming the change and preservation of unrelated fields.
+Neither an acknowledgement nor a cached switch state confirms success.
 
 Issue #99 records static analysis of Pentair Pool 4.2.21 / 21615,
 `com.pentair.pentairhome`, Hermes HBC v96 SHA-256
