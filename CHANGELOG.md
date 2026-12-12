@@ -7,6 +7,147 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-06
+
+### Fixed
+
+- Color Sync was never available on real firmware 1.064 panels. Both firmware
+  gates (the cached capability check and the fresh preflight) compared the
+  raw SYSTEM `VER` (`IC: 1.064 , ICWEB:2021-10-19 1.007`) to `1.064`. They now
+  compare the parsed IC version. Only a leading `IC:` field or an exact bare
+  version is accepted, so `IC: 1.0640`, `ICWEB:... 1.064` and surrounding
+  text still fail closed. Every other Sync gate and the phase-aware errors
+  are unchanged (#134).
+
+### Documentation
+
+- Correct `docs/LIGHT_COLOR_STATE.md` with owner-authorized device results
+  (#132):
+  - GLOW `USE` is reported 0.4–1.1 s after `ACT`, not after the physical
+    change, which takes about 16 s. Power off before about 15 s desyncs the
+    fixture. Wait at least 30 s.
+  - An `ACT` equal to the current `USE` is ignored. A different `ACT`
+    repairs a desync.
+  - The earlier "about 57 s" reading is withdrawn.
+  - Sync is refused on real hardware because of the `VER` gate (#134).
+
+## [0.3.3] - 2026-12-06
+
+### Changed
+
+- Promote 0.3.3b1 to stable without code changes after the IntelliCenter
+  3.13.0b1 production soak. Firmware 1.064, local TCP, HA 2026.12.0, about
+  9.5 hours from 2026-12-06 06:33 UTC. The integration reloaded cleanly
+  across five HA restarts with zero failed requests. No panel outage
+  occurred during the soak, so the `last_outage` reconnect path was covered
+  by unit tests only, not exercised on hardware.
+
+## [0.3.3b1] - 2026-12-06
+
+### Added
+
+- `ICConnectionHandler.last_outage` / `ICOutage`: the most recent completed
+  transport outage (UTC disconnect/reconnect times, monotonic duration, failed
+  attempts), set before `on_reconnected` fires. Firmware 1.064 exposes no
+  boot/uptime signal, so an outage cannot be classified as a panel restart
+  versus a network interruption; consumers should treat any outage as a
+  possible restart (#132).
+
+### Documentation
+
+- `docs/LIGHT_COLOR_STATE.md`: `USE` is the last commanded effect, not a
+  measurement; restart detectability; what a successful Color Sync guarantees
+  for children with different `USE`; why the children-ON/parent-OFF prestate
+  stays rejected, plus the turn-off-first recovery procedure; and the
+  authorization-gated device runs that would close the open questions (#132).
+  Every Sync gate and phase-aware error semantic is unchanged.
+
+## [0.3.2] - 2026-10-26
+
+### Added
+
+- Offline typed read-only FDR/FDP event observations preserve raw status/ID and
+  unknown, stale and unavailable states. Automatic subscriptions and HA delivery
+  remain gated on local device evidence; no inactive value is assumed (#107).
+- Read-only `ICModelController.field_receipt()` metadata for per-field local
+  receipt age and connection generation. Reconnect omissions, unchanged values,
+  and removed/recreated objects remain distinct from cached model state; receipt
+  does not establish panel freshness or command completion (intellicenter #187).
+
+### Fixed
+
+- Bound telemetry staleness from firmware shared-snapshot alias notification
+  suppression using independent authoritative reads through normal model ingress
+  ([intellicenter #212 RCA](https://github.com/joyfulhouse/intellicenter/issues/212#issuecomment-6422806614)).
+  Preserve newer observations and reject obsolete connection/object readbacks.
+  ICHLOR salt reconciliation is defensive (cause **UNVERIFIED**); SOLAR inclusion
+  is inferred. Unit tests are not physical firmware validation.
+- Reject malformed and duplicate-ID snapshots in the offline group evidence
+  harness instead of silently skipping or merging supplied objects (#104).
+
+### Changed
+
+- Enable default-on telemetry reconciliation in `ICModelController` every 60
+  seconds. The keyword-only `telemetry_reconcile_interval` accepts finite 30-900
+  second intervals or `None` to disable. One request per tick reads at most 50
+  tracked SENSE SOURCE/PROBE, BODY TEMP/LSTTMP and ICHLOR SALT pairs, with fair
+  rotation, capped backoff and awaited shutdown; see the
+  [coverage and timing guarantees](docs/ARCHITECTURE.md#authoritative-telemetry-reconciliation).
+
+### Documentation
+
+- Specify the correlated device evidence still required for group create/edit,
+  uncertain outcomes, reconciliation, deletion and equipment associations.
+- Record alert-preference evidence gaps, targeted readback and preservation
+  requirements, and metadata caching/offline policy; preference reads/writes
+  remain unavailable pending device evidence (#102).
+
+## [0.3.1] - 2026-10-23
+
+### Security
+
+- Omit rejected protocol/model payloads from diagnostic logs and malformed
+  controller-response exceptions; mask password fields in model string
+  representations while preserving raw read values (#105).
+
+### Documentation
+
+- Record local permission, cloud-account, and physical-remote evidence boundaries,
+  unverified firmware/transport support, and a read-only capture protocol (#105).
+
+## [0.3.0] - 2026-10-22
+
+### Changed
+
+- Promote 0.3.0b1 to stable without protocol or behavior changes after the
+  IntelliCenter 3.12.0b2 production soak on Home Assistant Yellow / HA 2026.10.2.
+  Retained entity history covers 2026-10-20 18:45 UTC through
+  2026-10-22 17:21 UTC, including two scheduled pool circulation cycles and
+  an intervening HA restart. Current request counters cover only the later
+  process lifetime; they are not cumulative soak counters.
+- Firmware installation, group commissioning, calibration without hardware
+  evidence, and broader light actions remain disabled. This read-only soak
+  does not validate forced reconnects, service-mode writes, heater actuation,
+  calibration, firmware installation, or commissioning.
+
+
+## [0.3.0b1] - 2026-10-20
+
+### Added
+
+- Typed firmware observations and a bounded watcher, with request/reconnect/version
+  verification scaffolding (#106). Installation remains disabled pending validated
+  device support contracts; no decline/cancel action is exposed.
+- Read-only typed group create/edit planning, topology diagnostics, static-client
+  edit-request previews, and an offline readback evidence harness (#104).
+  Commissioning remains unavailable pending verified panel write semantics;
+  `apply_group_edit()` fails before I/O. See `docs/GROUP_CONFIGURATION.md` for
+  rename semantics, supported planning scope, and remaining device gates.
+- Per-action light-group capability decisions with stable reason codes and an
+  offline capture validator reusing the existing Color Sync safety checks (#100).
+  Set/Swim and broader firmware/topology support remain gated on device evidence;
+  Sync retains its existing lifecycle and post-terminal observation window.
+
 ## [0.2.3] - 2026-10-15
 
 ### Fixed
@@ -867,7 +1008,14 @@ First stable release of pyintellicenter.
 - `orjson` for fast JSON serialization
 - Python 3.11+ required
 
-[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3...v0.3.4
+[0.3.3]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3b1...v0.3.3
+[0.3.3b1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.2...v0.3.3b1
+[0.3.2]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.1...v0.3.2
+[0.3.1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.0b1...v0.3.0
+[0.3.0b1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.2.3...v0.3.0b1
 [0.2.3]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.2.0...v0.2.1

@@ -101,6 +101,7 @@ controller = ICModelController(
     model=model,
     port=6681,
     keepalive_interval=90.0,
+    telemetry_reconcile_interval=60.0,  # Keyword-only; None disables scheduled reads
 )
 
 await controller.start()
@@ -229,8 +230,8 @@ available = controller.get_available_light_effects("C0003")
 # Schedule helpers
 enabled = controller.is_schedule_enabled("SCH01")  # STATUS=ON
 circuit = controller.get_schedule_circuit("SCH01")  # objnam of controlled circuit
-start = controller.get_schedule_start_time("SCH01")  # "HH,MM,SS" 24-hour
-stop = controller.get_schedule_stop_time("SCH01")  # "HH,MM,SS" 24-hour
+start = controller.get_schedule_start_time("SCH01")  # Raw TIME string, no conversion
+stop = controller.get_schedule_stop_time("SCH01")  # Raw TIMOUT string, no conversion
 days = controller.get_schedule_days("SCH01")  # e.g. "MTWRFAU"
 
 
@@ -248,6 +249,55 @@ def on_update(controller, changes):
 controller.set_updated_callback(on_update)
 await controller.stop()
 ```
+
+### Authoritative telemetry reconciliation
+
+`ICModelController(..., telemetry_reconcile_interval=60.0)` enables periodic
+`GetParamList` readbacks over TCP or WebSocket. The keyword-only interval must be
+finite and within 30-900 seconds; invalid values raise `ValueError`. `None`
+disables the worker. The first read occurs one interval after successful startup.
+`stop()` awaits cancellation; every successful restart replaces the worker.
+
+Targets are tracked `SENSE` `SOURCE`/`PROBE`, `BODY` `TEMP`/`LSTTMP`, and `CHEM`
+subtype `ICHLOR` `SALT`, selected by object type rather than name. Missing values
+are eligible. `ICHEM` is excluded. Values are independent authoritative reads:
+there is no alias copying, calibration arithmetic, or derived temperature.
+SOLAR inclusion is inferred; salt reconciliation is defensive and its staleness
+cause is **UNVERIFIED**.
+
+Each tick sends at most one request containing at most 50 object-key pairs, with
+one entry per object. Coverage is bounded in completed reconciliation ticks as
+specified in [Architecture](ARCHITECTURE.md#authoritative-telemetry-reconciliation),
+including inventory changes and skipped-slot timing.
+
+Failures double the delay up to 900 seconds, resetting after success. Timeouts
+that never left the request-lock queue do not increase backoff.
+
+Accepted readbacks go through ordinary model ingress, refreshing field receipts
+and invoking subscribers, the legacy callback, and subclass update hooks for
+changed values. Unchanged readbacks refresh receipts without value-change events.
+Replaced objects, obsolete connections/generations, unsolicited fields and fields
+observed during an in-flight read are discarded. Omitted fields stay untouched.
+See [Architecture](ARCHITECTURE.md#authoritative-telemetry-reconciliation) for the
+firmware limitation and validation boundaries.
+
+### Sensor calibration evidence
+
+The sensor helpers read SOURCE, PROBE and CALIB independently. The descriptions
+"calibrated" and "raw" reflect existing API terminology, not a verified equation
+for every firmware. Pentair Pool 4.2.21's initialization (Hermes function 83042,
+`0x013d467a`, relative `0x86e` through `0x8a2`) adds CALIB to SOURCE, conflicting
+with the previously documented `SOURCE = PROBE + CALIB` assumption. Do not infer
+offsets or physical success from that equation or from a write acknowledgement.
+
+No supported calibration bounds or typed calibration setter are established
+here. Activation requires sanitized device evidence for exact firmware, SENSE
+subtype and panel MODE: bounds/precision, unit transitions, actual channel/body
+mapping, healthy/error probe states, independent write/readback and persistence.
+The integration's [evidence checklist](https://github.com/joyfulhouse/intellicenter/blob/main/docs/SENSOR_CALIBRATION.md)
+tracks these requirements under [#185](https://github.com/joyfulhouse/intellicenter/issues/185).
+The integration support registry remains empty; synthetic tests are not captures.
+These documentation clarifications change no accessor behavior or dependency.
 
 ### Per-object subscriptions
 
@@ -319,6 +369,11 @@ space-separated `CIRCUIT` list can still be passed to
 `get_circuits_in_group()`. It is not returned by `get_circuit_groups()` or
 `get_color_light_groups()`; only parent `CIRCUIT` objects are enumerated as
 groups.
+
+`get_light_group_capabilities(parent_objnam)` returns immutable per-action
+cached eligibility decisions and stable reason codes without I/O. It never
+replaces fresh preflight. See [Light-group actions](LIGHT_GROUP_ACTIONS.md) for
+the capability matrix, offline capture validator, and remaining hardware gates.
 
 `run_light_group_sync()` is deliberately narrower than the read helpers. It is
 available only when fresh and cached state both report the exact raw firmware
@@ -402,6 +457,12 @@ Methods and properties:
   `ICModelController.subscribe()` on the managed controller and returns the
   unsubscribe callable (see "Per-object subscriptions" above). Raises
   `TypeError` if the managed controller is not an `ICModelController`.
+- `handler.last_outage` — the most recent completed outage as a frozen
+  `ICOutage(disconnected_at, reconnected_at, duration, reconnect_attempts)`
+  (UTC datetimes, monotonic seconds), or `None`. Set before `on_reconnected`
+  fires; the initial connection is not an outage. Firmware 1.064 offers no way
+  to tell a panel restart from a network interruption, so treat any outage as
+  a possible restart (see [LIGHT_COLOR_STATE.md](LIGHT_COLOR_STATE.md)).
 
 Callback signatures:
 
@@ -507,3 +568,11 @@ unit.port  # TCP port (6681)
 unit.ws_port  # WebSocket port (6680)
 unit.model  # Model info (if available)
 ```
+
+## Field receipt provenance
+
+`ICModelController.field_receipt(objnam, attribute)` exposes local receipt age and
+connection generation independently of cached parameter values. Missing receipts
+remain unknown; recent receipt is not a guarantee of device freshness or complete
+inventory. See [Field receipt provenance](FIELD_RECEIPTS.md) for lifecycle,
+unchanged-value, removal, and compatibility semantics.

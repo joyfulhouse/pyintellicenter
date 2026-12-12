@@ -158,6 +158,7 @@ from .controller import (
     ICConnectionHandlerCallbacks,
     ICConnectionMetrics,
     ICModelController,
+    ICOutage,
     ICSystemInfo,
 )
 from .discovery import (
@@ -167,6 +168,7 @@ from .discovery import (
     find_unit_by_host,
     find_unit_by_name,
 )
+from .events import EventObservationReason, EventState, observe_fdr_event
 from .exceptions import (
     ICCommandError,
     ICConnectionError,
@@ -174,6 +176,24 @@ from .exceptions import (
     ICLightGroupError,
     ICResponseError,
     ICTimeoutError,
+)
+from .firmware import FirmwareUpdateCapability, FirmwareUpdatePhase, FirmwareUpdateState
+from .group_config import (
+    GroupConfigurationCapability,
+    GroupDiagnostic,
+    GroupEditPlan,
+    GroupMemberSpec,
+    GroupSpec,
+    ICGroupConfigurationError,
+    compare_group_readback,
+    validate_group_edit,
+)
+from .light_group import (
+    ICLightGroupCapabilityError,
+    LightGroupAction,
+    LightGroupActionDecision,
+    LightGroupCapabilities,
+    LightGroupCapabilityReason,
 )
 from .model import PoolModel, PoolObject
 from .types import (
@@ -184,7 +204,7 @@ from .types import (
     ResponseMessage,
 )
 
-__version__ = "0.2.3"
+__version__ = "0.3.4"
 
 __all__ = [
     # Version
@@ -192,10 +212,16 @@ __all__ = [
     # Exceptions
     "ICError",
     "ICLightGroupError",
+    "ICLightGroupCapabilityError",
     "ICConnectionError",
     "ICResponseError",
     "ICCommandError",
     "ICTimeoutError",
+    # Light-group capabilities
+    "LightGroupAction",
+    "LightGroupActionDecision",
+    "LightGroupCapabilities",
+    "LightGroupCapabilityReason",
     # Connection
     "ICConnection",
     "ICProtocol",
@@ -211,10 +237,28 @@ __all__ = [
     "ICConnectionHandler",
     "ICConnectionHandlerCallbacks",
     "ICConnectionMetrics",
+    "ICOutage",
     "ICSystemInfo",
+    # Firmware observations
+    "FirmwareUpdateCapability",
+    "FirmwareUpdatePhase",
+    "FirmwareUpdateState",
+    # Offline read-only FDR observations (local support not established)
+    "EventObservationReason",
+    "EventState",
+    "observe_fdr_event",
     # Model classes
     "PoolModel",
     "PoolObject",
+    # Read-only group configuration planning
+    "GroupConfigurationCapability",
+    "GroupDiagnostic",
+    "GroupEditPlan",
+    "GroupMemberSpec",
+    "GroupSpec",
+    "ICGroupConfigurationError",
+    "compare_group_readback",
+    "validate_group_edit",
     # Discovery
     "ICUnit",
     "discover_intellicenter_units",

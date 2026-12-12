@@ -15,8 +15,11 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import math
 import time
+from bisect import bisect_right
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, runtime_checkable
 
 from ._mixins import (
@@ -255,6 +258,7 @@ from .attributes import (
 )
 from .connection import DEFAULT_TCP_PORT, DEFAULT_WEBSOCKET_PORT, ICConnection, TransportType
 from .exceptions import ICCommandError, ICConnectionError, ICError, ICResponseError, ICTimeoutError
+from .firmware import FirmwareUpdateState, _FirmwareLifecycle
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Mapping
@@ -292,6 +296,33 @@ class ICConnectionMetrics:
             f"ICConnectionMetrics(sent={self.requests_sent}, "
             f"completed={self.requests_completed}, failed={self.requests_failed})"
         )
+
+
+@dataclass(frozen=True)
+class ICOutage:
+    """One completed transport outage, as seen by :class:`ICConnectionHandler`.
+
+    An outage starts at the first disconnect of an established connection and
+    ends when a reconnect attempt succeeds. It describes the *client's* view of
+    the link only: IntelliCenter firmware 1.064 exposes no boot counter,
+    uptime, or session epoch (see ``docs/LIGHT_COLOR_STATE.md``), so an outage
+    cannot be classified as a panel reboot/power loss versus a network
+    interruption. Consumers that hold state the panel cannot re-measure (for
+    example GloBrite colour position) should treat *any* outage as a possible
+    panel restart, optionally thresholding on :attr:`duration`.
+
+    Attributes:
+        disconnected_at: Wall-clock UTC time the disconnect was observed.
+        reconnected_at: Wall-clock UTC time the reconnect completed.
+        duration: Elapsed seconds between the two, from the monotonic clock
+            (unaffected by wall-clock adjustments).
+        reconnect_attempts: Failed attempts before the successful one.
+    """
+
+    disconnected_at: datetime
+    reconnected_at: datetime
+    duration: float
+    reconnect_attempts: int
 
 
 @dataclass
@@ -449,6 +480,7 @@ class ICBaseController:
 
         # Metrics
         self._metrics = ICConnectionMetrics()
+        self._firmware = _FirmwareLifecycle(self)
 
         # Object writes share one controller-wide mutation lifecycle. Color Sync
         # marks its long-running lifecycle pending before waiting for older
@@ -489,6 +521,42 @@ class ICBaseController:
     def connected(self) -> bool:
         """Return True if connected."""
         return self._connection is not None and self._connection.connected
+
+    @property
+    def firmware_update(self) -> FirmwareUpdateState:
+        """Return raw firmware observations and evidence-gated capabilities."""
+        return self._firmware.state
+
+    async def request_firmware_install(
+        self, target_version: str, *, verification_timeout: float = 600.0
+    ) -> FirmwareUpdateState:
+        """Request once under a validated contract; no contracts currently ship.
+
+        Acknowledgement is not completion. Timeout/cancellation never replays
+        the request. Use a fresh verification read to resolve an uncertain result.
+        """
+        return await self._firmware.request_install(target_version, verification_timeout)
+
+    async def _send_firmware_request(
+        self, connection: ICConnection, command: str, **kwargs: Any
+    ) -> dict[str, Any]:
+        """Account for firmware requests while retaining the captured connection."""
+        if self._connection is not connection or not connection.connected:
+            raise ICConnectionError("Connection changed before firmware request")
+        with _RequestContext(self._metrics):
+            return await connection.send_request(command, **kwargs)
+
+    async def verify_firmware_update(self) -> FirmwareUpdateState:
+        """Read VER afresh and compare with the explicitly requested target."""
+        return await self._firmware.verify()
+
+    def watch_firmware_update(self) -> AsyncIterator[FirmwareUpdateState]:
+        """Watch current state and coalesced observations until closed/cancelled.
+
+        Closing the iterator removes only its listener. It sends no device
+        command, does not cancel installation, and leaves duplicate protection.
+        """
+        return self._firmware.watch()
 
     def set_disconnected_callback(
         self, callback: Callable[[ICBaseController, Exception | None], None] | None
@@ -540,6 +608,7 @@ class ICBaseController:
 
         connection.set_disconnect_callback(_on_connection_disconnect)
         self._connection = connection
+        self._firmware.attach(connection)
 
         completed = False
         try:
@@ -550,6 +619,7 @@ class ICBaseController:
             _LOGGER.debug("Connected to IC at %s:%s", self._host, self._port)
 
             # Fetch system info
+            firmware_revision = self._firmware.revision
             with _RequestContext(self._metrics):
                 try:
                     response = await connection.send_request(
@@ -562,9 +632,10 @@ class ICBaseController:
                 try:
                     info = response["objectList"][0]
                     self._system_info = ICSystemInfo(info["objnam"], info["params"])
+                    self._firmware.observe_entries([info], snapshot_revision=firmware_revision)
                 except (KeyError, IndexError, TypeError) as err:
                     raise ICResponseError(
-                        "MALFORMED", f"unusable system info response: {response!r}"
+                        "MALFORMED", "unusable system info response (payload omitted)"
                     ) from err
             completed = True
         finally:
@@ -574,6 +645,7 @@ class ICBaseController:
                 with contextlib.suppress(Exception):
                     await connection.disconnect()
                 if self._connection is connection:
+                    self._firmware.disconnected()
                     self._connection = None
 
     async def stop(self) -> None:
@@ -584,11 +656,13 @@ class ICBaseController:
         connection can never be disowned when this coroutine resumes.
         """
         connection, self._connection = self._connection, None
+        self._firmware.disconnected(stopped=True)
         if connection:
             await connection.disconnect()
 
     def _on_disconnect(self, exc: Exception | None) -> None:
         """Handle disconnection from connection layer."""
+        self._firmware.disconnected()
         if self._disconnected_callback:
             self._disconnected_callback(self, exc)
 
@@ -820,6 +894,8 @@ class ICModelController(
         keepalive_interval: float | None = None,
         transport: TransportType = "tcp",
         notification_batching: bool = True,
+        *,
+        telemetry_reconcile_interval: float | None = 60.0,
     ) -> None:
         """Initialize the controller.
 
@@ -832,9 +908,20 @@ class ICModelController(
             notification_batching: Forwarded to ``ICConnection``. ``True``
                 (default) batches NotifyList notifications; pass ``False`` to
                 opt back into per-frame delivery.
+            telemetry_reconcile_interval: Authoritative telemetry read interval,
+                30-900 seconds (default 60). ``None`` disables reconciliation.
         """
+        if telemetry_reconcile_interval is not None and (
+            not math.isfinite(telemetry_reconcile_interval)
+            or not 30 <= telemetry_reconcile_interval <= 900
+        ):
+            raise ValueError("telemetry_reconcile_interval must be finite and within [30, 900]")
         super().__init__(host, port, keepalive_interval, transport, notification_batching)
         self._model = model
+        self._receipt_generation = 0
+        self._receipt_connection: ICConnection | None = None
+        self._field_receipts: dict[str, dict[str, float]] = {}
+        self._receipt_objects: dict[str, PoolObject] = {}
         self._updated_callback: (
             Callable[[ICModelController, Mapping[str, dict[str, Any] | None]], None] | None
         ) = None
@@ -862,6 +949,12 @@ class ICModelController(
         self._pending_monitor: set[str] = set()
         self._monitor_task: asyncio.Task[None] | None = None
         self._monitor_paused = False
+        self._telemetry_reconcile_interval = telemetry_reconcile_interval
+        self._telemetry_task: asyncio.Task[None] | None = None
+        self._telemetry_initialized = False
+        self._telemetry_cursor: tuple[int, str] | None = None
+        self._telemetry_inflight: set[tuple[str, str]] = set()
+        self._telemetry_dirty: set[tuple[str, str]] = set()
 
     def __repr__(self) -> str:
         return (
@@ -874,6 +967,48 @@ class ICModelController(
     def model(self) -> PoolModel:
         """Return the model."""
         return self._model
+
+    def field_receipt(self, objnam: str, attribute: str) -> dict[str, Any] | None:
+        """Describe local receipt of a modeled field, independently of its value.
+
+        Age measures time since ingestion, not panel sampling time. It proves
+        neither validity, snapshot completeness, nor physical action. Direct
+        model edits and command acknowledgements do not create receipts.
+        Missing receipts (including fields omitted after reconnect) return None.
+        Unchanged received values refresh receipts without firing subscriptions.
+        """
+        if self._model[objnam] is not self._receipt_objects.get(objnam):
+            return None
+        received = self._field_receipts.get(objnam, {}).get(attribute)
+        if received is None:
+            return None
+        return {
+            "age_seconds": max(0.0, time.monotonic() - received),
+            "connection_generation": self._receipt_generation,
+            "current_connection": (
+                self._receipt_connection is not None
+                and self._receipt_connection is self._connection
+                and self.connected
+            ),
+        }
+
+    def _record_field_receipts(self, entries: list[ObjectEntry]) -> None:
+        """Record only fields actually ingested for accepted model objects."""
+        received = time.monotonic()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            objnam, params = entry.get("objnam"), entry.get("params")
+            if not isinstance(objnam, str) or not isinstance(params, dict):
+                continue
+            if objnam in self._model:
+                obj = self._model[objnam]
+                assert obj is not None
+                if self._receipt_objects.get(objnam) is not obj:
+                    self._field_receipts.pop(objnam, None)
+                    self._receipt_objects[objnam] = obj
+                receipts = self._field_receipts.setdefault(objnam, {})
+                receipts.update(dict.fromkeys(params, received))
 
     def set_updated_callback(
         self,
@@ -981,9 +1116,20 @@ class ICModelController(
         # spawning paused until that subscription is in place so a NotifyList
         # arriving mid-start() cannot race it with a duplicate request.
         self._monitor_paused = True
+        self._telemetry_initialized = False
+        await self._cancel_telemetry_task()
         await self._cancel_monitor_task()
 
+        self._receipt_generation += 1
+        self._receipt_connection = None
+        self._field_receipts.clear()
+        self._receipt_objects.clear()
         await super().start()
+        # Old transport callbacks may run while base startup closes that socket.
+        # Discard their receipts before installing the new notification callback.
+        self._field_receipts.clear()
+        self._receipt_objects.clear()
+        self._receipt_connection = self._connection
 
         completed = False
         try:
@@ -1002,6 +1148,7 @@ class ICModelController(
             # gone. Pruning first keeps ghosts out of the tracking queries.
             removed = self._model.reconcile(all_objects)
             ingested = self._model.add_objects(all_objects)
+            self._record_field_receipts(all_objects)
 
             # Partial-snapshot visibility comes from the ingest result:
             # add_objects() returns the ingested objnams and itself emits one
@@ -1042,7 +1189,11 @@ class ICModelController(
                 # Flush before the batch would exceed the limit (a single
                 # object with more keys than the limit is still sent alone).
                 if query and num_attributes + keys_len > MAX_ATTRIBUTES_PER_QUERY:
+                    firmware_revision = self._firmware.revision
                     res = await self.send_cmd("RequestParamList", {"objectList": query})
+                    self._firmware.observe_entries(
+                        res["objectList"], snapshot_revision=firmware_revision
+                    )
                     self._apply_updates(res["objectList"])
                     query = []
                     num_attributes = 0
@@ -1051,7 +1202,11 @@ class ICModelController(
 
             # Send remaining
             if query:
+                firmware_revision = self._firmware.revision
                 res = await self.send_cmd("RequestParamList", {"objectList": query})
+                self._firmware.observe_entries(
+                    res["objectList"], snapshot_revision=firmware_revision
+                )
                 self._apply_updates(res["objectList"])
 
             # Resume the drain worker for anything added while the queries
@@ -1059,6 +1214,13 @@ class ICModelController(
             self._monitor_paused = False
             if self._pending_monitor:
                 self._ensure_monitor_worker()
+            self._telemetry_initialized = True
+            self._telemetry_cursor = None
+            if self._telemetry_reconcile_interval is not None:
+                self._telemetry_task = asyncio.create_task(
+                    self._telemetry_worker(), name="intellicenter-telemetry-reconcile"
+                )
+                self._telemetry_task.add_done_callback(self._on_telemetry_task_done)
             completed = True
         finally:
             if not completed:
@@ -1070,8 +1232,152 @@ class ICModelController(
     async def stop(self) -> None:
         """Stop the controller: cancel the monitor worker, then disconnect."""
         self._monitor_paused = True
+        self._telemetry_initialized = False
+        await self._cancel_telemetry_task()
         await self._cancel_monitor_task()
         await super().stop()
+
+    async def _cancel_telemetry_task(self) -> None:
+        task = self._telemetry_task
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    def _on_telemetry_task_done(self, task: asyncio.Task[None]) -> None:
+        if self._telemetry_task is task:
+            self._telemetry_task = None
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            _LOGGER.warning("Telemetry reconciliation worker stopped: %s", exc)
+
+    async def _telemetry_worker(self) -> None:
+        interval = self._telemetry_reconcile_interval
+        assert interval is not None
+        delay = interval
+        deadline = time.monotonic() + delay
+        failed = False
+        unexpected_logged = False
+        while self._telemetry_initialized:
+            await asyncio.sleep(max(0.0, deadline - time.monotonic()))
+            try:
+                await self._reconcile_telemetry()
+            except Exception as err:
+                if not isinstance(err, ICTimeoutError) or err.delivery_uncertain:
+                    delay = min(delay * 2, 900.0)
+                if not unexpected_logged and not isinstance(
+                    err, (ICError, OSError, ValueError, TypeError, KeyError)
+                ):
+                    _LOGGER.exception(
+                        "Unexpected error reconciling telemetry; next read in %.0fs", delay
+                    )
+                    unexpected_logged = True
+                else:
+                    _LOGGER.log(
+                        logging.DEBUG if failed else logging.WARNING,
+                        "Telemetry reconciliation failed: %s; next read in %.0fs",
+                        err,
+                        delay,
+                    )
+                failed = True
+                deadline = time.monotonic() + delay
+            else:
+                if failed:
+                    _LOGGER.debug("Telemetry reconciliation recovered")
+                failed = False
+                unexpected_logged = False
+                delay = interval
+                deadline += delay
+            now = time.monotonic()
+            if deadline <= now:
+                deadline += (math.floor((now - deadline) / delay) + 1) * delay
+
+    async def _reconcile_telemetry(self) -> None:
+        connection = self._connection
+        generation = self._receipt_generation
+        if connection is None or not self.connected or not self._telemetry_initialized:
+            return
+        targets: list[dict[str, Any]] = []
+        for entry in self._model.attributes_to_track():
+            obj = self._model[entry["objnam"]]
+            if obj is None:
+                continue
+            keys: set[str] = set()
+            if obj.objtype == "SENSE":
+                keys = {"SOURCE", "PROBE"}
+            elif obj.objtype == "BODY":
+                keys = {"TEMP", "LSTTMP"}
+            elif obj.objtype == "CHEM" and obj.subtype == "ICHLOR":
+                keys = {"SALT"}
+            keys.intersection_update(entry["keys"])
+            if keys:
+                targets.append({"objnam": obj.objnam, "keys": sorted(keys)})
+        # Two-key objects first keep every nonfinal batch full, preserving
+        # ceil(keys / 50) ticks without splitting an object's telemetry.
+        targets.sort(key=lambda entry: (-len(entry["keys"]), entry["objnam"]))
+        if not targets:
+            self._telemetry_cursor = None
+            return
+        # A single-batch inventory must never inherit an incomplete rotation.
+        if sum(len(entry["keys"]) for entry in targets) <= MAX_ATTRIBUTES_PER_QUERY:
+            self._telemetry_cursor = None
+        cursor = (
+            bisect_right(
+                targets,
+                self._telemetry_cursor,
+                key=lambda entry: (-len(entry["keys"]), entry["objnam"]),
+            )
+            if self._telemetry_cursor is not None
+            else 0
+        )
+        if cursor == len(targets):
+            cursor = 0
+        query: list[dict[str, Any]] = []
+        count = 0
+        for entry in targets[cursor:]:
+            if count + len(entry["keys"]) > MAX_ATTRIBUTES_PER_QUERY:
+                break
+            query.append(entry)
+            count += len(entry["keys"])
+        objects = {entry["objnam"]: self._model[entry["objnam"]] for entry in query}
+        requested = {(entry["objnam"], key) for entry in query for key in entry["keys"]}
+        self._telemetry_inflight = requested
+        self._telemetry_dirty = set()
+        try:
+            response = await self.send_cmd("GetParamList", {"objectList": query})
+            if (
+                self._connection is not connection
+                or not self.connected
+                or not self._telemetry_initialized
+                or self._receipt_generation != generation
+            ):
+                return
+            entries = response.get("objectList")
+            if not isinstance(entries, list):
+                raise ICResponseError("MALFORMED", "unusable telemetry response (payload omitted)")
+            filtered: dict[str, dict[str, Any]] = {}
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                objnam, params = entry.get("objnam"), entry.get("params")
+                if not isinstance(objnam, str) or not isinstance(params, dict):
+                    continue
+                if objnam not in objects or self._model[objnam] is not objects[objnam]:
+                    continue
+                for key, value in params.items():
+                    pair = (objnam, key)
+                    if pair in requested and pair not in self._telemetry_dirty:
+                        filtered.setdefault(objnam, {})[key] = value
+            self._apply_updates(
+                [{"objnam": objnam, "params": params} for objnam, params in filtered.items()]
+            )
+            last = query[-1]
+            self._telemetry_cursor = (
+                None
+                if cursor + len(query) == len(targets)
+                else (-len(last["keys"]), last["objnam"])
+            )
+        finally:
+            self._telemetry_inflight = set()
+            self._telemetry_dirty = set()
 
     async def _cancel_monitor_task(self) -> None:
         """Cancel and await the drain worker, if one is running."""
@@ -1099,8 +1405,21 @@ class ICModelController(
         queued for a RequestParamList so IntelliCenter starts pushing their
         monitored attributes (a newly-added object is not monitored otherwise).
         """
+        if self._telemetry_inflight:
+            for entry in changes_as_list:
+                if (
+                    isinstance(entry, dict)
+                    and isinstance(entry.get("objnam"), str)
+                    and isinstance(entry.get("params"), dict)
+                ):
+                    self._telemetry_dirty.update(
+                        (entry["objnam"], key)
+                        for key in entry["params"]
+                        if (entry["objnam"], key) in self._telemetry_inflight
+                    )
         added_objnams: set[str] = set()
         updates = self._model.process_updates(changes_as_list, added_objnams)
+        self._record_field_receipts(changes_as_list)
 
         # Update ICSystemInfo if changed
         if self._system_info and self._system_info.objnam in updates:
@@ -1381,12 +1700,14 @@ class ICModelController(
                 subscription cannot be taken as acknowledged, so the caller
                 treats this as a retryable failure (an empty list is fine).
         """
+        firmware_revision = self._firmware.revision
         res = await self.send_cmd("RequestParamList", {"objectList": batch})
         object_list = res.get("objectList")
         if not isinstance(object_list, list):
             raise ICResponseError(
-                "MALFORMED", f"RequestParamList returned no usable objectList: {res!r}"
+                "MALFORMED", "RequestParamList returned no usable objectList (payload omitted)"
             )
+        self._firmware.observe_entries(object_list, snapshot_revision=firmware_revision)
         self._apply_updates(object_list)
 
     # --------------------------------------------------------------------------
@@ -1770,6 +2091,11 @@ class ICConnectionHandler:
         self._failure_count = 0
         self._last_failure_time: float | None = None
 
+        # Outage bookkeeping (see ICOutage / last_outage)
+        self._outage_started: tuple[datetime, float] | None = None
+        self._outage_failures = 0
+        self._last_outage: ICOutage | None = None
+
         # Set callbacks on controller
         controller.set_disconnected_callback(self._on_disconnect)
 
@@ -1814,6 +2140,20 @@ class ICConnectionHandler:
         running loop). ``start()`` clears ``_stopped`` again.
         """
         return not self._stopped and (self._is_connected or self._controller.connected)
+
+    @property
+    def last_outage(self) -> ICOutage | None:
+        """Return the most recent completed outage, or ``None`` if none yet.
+
+        Set immediately before ``on_reconnected`` fires, so the callback can
+        read it. The initial connection (``on_started``) is not an outage, and
+        an outage still in progress is not reported. ``stop()`` discards an
+        in-progress outage but keeps the last completed one.
+
+        This cannot distinguish a panel reboot from a network interruption;
+        see :class:`ICOutage`.
+        """
+        return self._last_outage
 
     async def start(self) -> None:
         """Start the connection handler.
@@ -1864,6 +2204,7 @@ class ICConnectionHandler:
         """
         self._stopped = True
         self._is_connected = False
+        self._outage_started = None
         if self._starter_task:
             self._starter_task.cancel()
             self._starter_task = None
@@ -2039,8 +2380,10 @@ class ICConnectionHandler:
 
                     if self._first_time:
                         self._first_time = False
+                        self._outage_started = None
                         self._invoke_callback(self.on_started, self._controller)
                     elif not was_connected:
+                        self._complete_outage()
                         self._invoke_callback(self.on_reconnected, self._controller)
                     if first_attempt is not None and not first_attempt.done():
                         first_attempt.set_result(None)
@@ -2056,6 +2399,8 @@ class ICConnectionHandler:
                     self._failure_count += 1
                     self._last_failure_time = time.monotonic()
                     self._controller._metrics.reconnect_attempts += 1
+                    if self._outage_started is not None:
+                        self._outage_failures += 1
 
                     if isinstance(err, _EXPECTED_START_ERRORS):
                         _LOGGER.error(
@@ -2095,6 +2440,11 @@ class ICConnectionHandler:
             return
 
         _LOGGER.warning("Disconnected from %s: %s", controller.host, exc)
+        # Several disconnect paths can fire for one dead connection; only the
+        # first (while the outage is not yet open) marks its start.
+        if self._outage_started is None and not self._first_time:
+            self._outage_started = (datetime.now(UTC), time.monotonic())
+            self._outage_failures = 0
         self._is_connected = False
 
         # Debounced disconnect notification
@@ -2109,6 +2459,21 @@ class ICConnectionHandler:
         if not self._starter_task or self._starter_task.done():
             self._starter_task = asyncio.create_task(self._starter(self._time_between_reconnects))
             self._starter_task.add_done_callback(self._on_starter_task_done)
+
+    def _complete_outage(self) -> None:
+        """Close the open outage (if any) into ``last_outage``."""
+        started = self._outage_started
+        self._outage_started = None
+        if started is None:
+            return
+        disconnected_at, started_mono = started
+        self._last_outage = ICOutage(
+            disconnected_at=disconnected_at,
+            reconnected_at=datetime.now(UTC),
+            duration=max(0.0, time.monotonic() - started_mono),
+            reconnect_attempts=self._outage_failures,
+        )
+        self._outage_failures = 0
 
     async def _delayed_disconnect(
         self, controller: ICBaseController, exc: Exception | None

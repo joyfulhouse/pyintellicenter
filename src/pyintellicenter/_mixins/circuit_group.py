@@ -15,9 +15,17 @@ from ..attributes import (
     LISTORD_ATTR,
     PARENT_ATTR,
 )
+from ..group_config import (
+    GroupConfigurationCapability,
+    GroupEditPlan,
+    GroupSpec,
+    ICGroupConfigurationError,
+    validate_group_edit,
+)
 from ._base import _MixinBase
 
 if TYPE_CHECKING:
+    from ..light_group import LightGroupCapabilities
     from ..model import PoolObject
 
 
@@ -44,6 +52,28 @@ def _member_order(member: PoolObject) -> tuple[int, int, str]:
 class _CircuitGroupMixin(_MixinBase):
     """Circuit group convenience methods for ``ICModelController``."""
 
+    @property
+    def group_configuration_capability(self) -> GroupConfigurationCapability:
+        """Return the current evidence gates for group commissioning."""
+        return GroupConfigurationCapability()
+
+    def validate_group_edit(self, group_id: str | None, spec: GroupSpec) -> GroupEditPlan:
+        """Plan an edit or creation (None) without changing the model or panel."""
+        return validate_group_edit(self._model, group_id, spec)
+
+    async def apply_group_edit(self, plan: GroupEditPlan) -> None:
+        """Fail before any I/O until device-verified commissioning is supported.
+
+        A valid plan or static request preview cannot enable writes. There is
+        deliberately no opt-in flag that bypasses the device-evidence gate.
+        """
+        if not isinstance(plan, GroupEditPlan):
+            raise TypeError("plan must be a GroupEditPlan")
+        raise ICGroupConfigurationError(
+            "Group commissioning is unavailable: static client evidence does not "
+            "verify panel write semantics; inspect group_configuration_capability"
+        )
+
     def get_circuit_groups(self) -> list[PoolObject]:
         """Get all circuit objects that act as group parents.
 
@@ -53,6 +83,12 @@ class _CircuitGroupMixin(_MixinBase):
             List of circuit-group parent objects
         """
         return [obj for obj in self._model if _is_group_parent(obj)]
+
+    def get_light_group_capabilities(self, group_objnam: str) -> LightGroupCapabilities:
+        """Return per-action cached eligibility without I/O or a readiness promise."""
+        from ..light_group import _capabilities_for
+
+        return _capabilities_for(self, group_objnam)
 
     async def run_light_group_sync(self, group_objnam: str) -> dict[str, Any]:
         """Run the evidence-bounded Color Sync action for one light group."""

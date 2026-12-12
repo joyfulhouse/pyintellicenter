@@ -318,10 +318,12 @@ initiated, and no update-state interpretation was validated here.
 The schedule templates include `CREATEOBJECT` for `SCHED`, `VACFLO`,
 `VACTIM`, `START`, and `STOP`, and a deletion write using `STATUS: DSTROY`.
 These are configuration operations and should not be replayed as read probes.
+They do not establish a working schedule enable/disable command. See the
+[schedule evidence requirements](SCHEDULE_MANAGEMENT.md).
 
 ## Additional Capability Tracing
 
-The [integration capability audit](https://github.com/joyfulhouse/intellicenter/blob/main/docs/pentair-app-capability-audit.md)
+The [integration capability audit](https://github.com/joyfulhouse/intellicenter/pull/189)
 compares these paths with current HA functionality and distinguishes implemented
 app code, conditional availability, and unresolved leads.
 
