@@ -161,7 +161,7 @@ resource and resource-template listings expose no additional capture source.
 The repository memory skill is installed, but no recall tool is exposed in this
 session; memory is not evidence of device behavior.
 
-Library 0.3.1 masks credential fields in object string representations and omits
+Since 0.3.1, the library masks credential fields in object string representations and omits
 rejected payloads from its own diagnostic failures. Consumers serializing raw
 `PoolObject.properties` must still redact at their export boundary. In particular,
 Home Assistant diagnostics export raw properties rather than these string
@@ -182,4 +182,4 @@ personal identifiers removed as described above:
 These are outstanding evidence requirements, not assertions that the scenarios
 have been tested. The cloud identity/invitation contract remains a separate
 investigation. No library release or integration dependency change is required
-for this report; the integration can continue using published 0.3.1.
+for this report. Integration 3.13.2 uses published pyintellicenter 0.3.4.
