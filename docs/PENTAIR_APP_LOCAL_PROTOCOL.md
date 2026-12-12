@@ -293,6 +293,8 @@ app UI state, and observed physical completion are distinct facts.
 These findings support the known action payload family but do not expand
 the library's evidence-bounded Color Sync firmware/topology support, or prove
 Color Set/Swim completion, concurrency, or restoration behavior.
+See [light colour state](LIGHT_COLOR_STATE.md) for the distinction between
+commanded effects and physical GLOW colours, including after an outage.
 
 ## Additional Named Operations
 
