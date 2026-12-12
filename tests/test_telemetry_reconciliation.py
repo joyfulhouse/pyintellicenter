@@ -384,8 +384,8 @@ async def test_public_tick_refreshes_without_timer(clock, interval):
         assert len(server.reads) == count
 
 
-@pytest.mark.parametrize("restart", [False, True])
-async def test_manual_tick_serializes_with_worker_and_drops_obsolete_calls(clock, restart):
+@pytest.mark.parametrize("boundary", [None, "restart", "stop"])
+async def test_manual_tick_serializes_with_worker_and_drops_obsolete_calls(clock, boundary):
     async with running(clock) as (ctrl, server):
         entered, release = asyncio.Event(), asyncio.Event()
         original = ctrl.send_cmd
@@ -397,34 +397,37 @@ async def test_manual_tick_serializes_with_worker_and_drops_obsolete_calls(clock
                 return {"objectList": [{"objnam": "air", "params": {"SOURCE": "999"}}]}
             return await original(cmd, extra)
 
-        ctrl.send_cmd = delayed
+        ctrl.send_cmd = AsyncMock(side_effect=delayed)
         first = asyncio.create_task(ctrl.reconcile_now())
         await asyncio.wait_for(entered.wait(), 3)
         second = asyncio.create_task(ctrl.reconcile_now())
         clock.advance()
         await asyncio.sleep(0)
         assert not second.done()
-        assert not server.reads
-        if restart:
+        assert ctrl.send_cmd.await_count == 1
+        if boundary == "restart":
             await ctrl.start()
             await clock.paused()
+        elif boundary == "stop":
+            await ctrl.stop()
         release.set()
         await asyncio.gather(first, second)
-        if not restart:
+        if boundary is None:
             await clock.paused()
-        assert len(server.reads) == (0 if restart else 2)
+        assert len(server.reads) == (2 if boundary is None else 0)
         assert ctrl.model["air"]["SOURCE"] == "70"
 
 
 async def test_manual_failure_propagates_and_next_tick_can_run(clock):
-    async with running(clock, interval=None) as (ctrl, server):
+    async with running(clock) as (ctrl, server):
         original = ctrl.send_cmd
         ctrl.send_cmd = AsyncMock(side_effect=ICCommandError("500"))
         with pytest.raises(ICCommandError):
             await ctrl.reconcile_now()
         ctrl.send_cmd = original
         await ctrl.reconcile_now()
-        assert len(server.reads) == 1
+        assert await clock.tick() == 60
+        assert len(server.reads) == 2
 
 
 async def test_start_stop_and_disable_own_exactly_one_worker(clock):
