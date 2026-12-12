@@ -951,6 +951,7 @@ class ICModelController(
         self._monitor_paused = False
         self._telemetry_reconcile_interval = telemetry_reconcile_interval
         self._telemetry_task: asyncio.Task[None] | None = None
+        self._telemetry_lock = asyncio.Lock()
         self._telemetry_initialized = False
         self._telemetry_cursor: tuple[int, str] | None = None
         self._telemetry_inflight: set[tuple[str, str]] = set()
@@ -1249,6 +1250,26 @@ class ICModelController(
         if not task.cancelled() and (exc := task.exception()) is not None:
             _LOGGER.warning("Telemetry reconciliation worker stopped: %s", exc)
 
+    @property
+    def telemetry_reconciliation_running(self) -> bool:
+        """Return whether the periodic telemetry worker is running."""
+        task = self._telemetry_task
+        return task is not None and not task.done()
+
+    async def reconcile_now(self) -> None:
+        """Run one telemetry batch, even when periodic reads are disabled.
+
+        Manual and scheduled calls share a cursor and run serially. Skip calls
+        outside an initialized connection or queued across a restart. Read
+        failures propagate to the caller without changing the worker's timer.
+        """
+        if not self._telemetry_initialized or not self.connected:
+            return
+        generation = self._receipt_generation
+        async with self._telemetry_lock:
+            if self._receipt_generation == generation:
+                await self._reconcile_telemetry()
+
     async def _telemetry_worker(self) -> None:
         interval = self._telemetry_reconcile_interval
         assert interval is not None
@@ -1259,7 +1280,7 @@ class ICModelController(
         while self._telemetry_initialized:
             await asyncio.sleep(max(0.0, deadline - time.monotonic()))
             try:
-                await self._reconcile_telemetry()
+                await self.reconcile_now()
             except Exception as err:
                 if not isinstance(err, ICTimeoutError) or err.delivery_uncertain:
                     delay = min(delay * 2, 900.0)

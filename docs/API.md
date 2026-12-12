@@ -258,6 +258,15 @@ finite and within 30-900 seconds; invalid values raise `ValueError`. `None`
 disables the worker. The first read occurs one interval after successful startup.
 `stop()` awaits cancellation; every successful restart replaces the worker.
 
+`controller.telemetry_reconciliation_running` reports whether the periodic
+worker is running, not whether a request is in flight. To drive a single tick
+without waiting for the timer, `await controller.reconcile_now()` after
+`start()`. This also works with the interval set to `None`. Manual calls run
+serially with scheduled reads, advance the same batch cursor and do not reset
+the timer or backoff. They return `None`, doing nothing if disconnected, not
+initialized, queued across a restart, or without eligible fields. The caller
+owns the manual coroutine and receives any read failure or cancellation.
+
 Targets are tracked `SENSE` `SOURCE`/`PROBE`, `BODY` `TEMP`/`LSTTMP`, and `CHEM`
 subtype `ICHLOR` `SALT`, selected by object type rather than name. Missing values
 are eligible. `ICHEM` is excluded. Values are independent authoritative reads:
