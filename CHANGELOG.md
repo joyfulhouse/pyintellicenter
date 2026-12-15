@@ -7,10 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
 ### Added
 
 - `ICModelController.reconcile_now()` runs one telemetry batch on demand;
   `telemetry_reconciliation_running` reports periodic worker state (#131).
+
+### Changed
+
+- Document the app protocol and distinguish observed GLOW repair from
+  unverified Sync outcomes. Schedule writes still require validated panel
+  readback (#108, #132, #99).
+- Pin the release actions and build frontend, scope permissions per job
+  and explicitly enable TestPyPI and PyPI attestations (#130).
 
 ## [0.3.4] - 2026-12-06
 
@@ -1013,7 +1023,8 @@ First stable release of pyintellicenter.
 - `orjson` for fast JSON serialization
 - Python 3.11+ required
 
-[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.4...HEAD
+[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3b1...v0.3.3
 [0.3.3b1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.2...v0.3.3b1
