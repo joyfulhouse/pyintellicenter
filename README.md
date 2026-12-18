@@ -43,6 +43,22 @@ Installation remains disabled for all panels pending validated device support.
 See [firmware observations and installation gates](docs/FIRMWARE_UPDATES.md)
 for usage, lifecycle semantics, and remaining device-evidence requirements.
 
+### Capturing Panel Evidence (read-only)
+
+Several features wait on a sanitized capture from a real panel. The bundled
+capture tool records a redacted, timestamped transcript of local protocol
+traffic, plus a checklist for each issue. It sends only allowlisted reads and
+never sends `SetParamList`, `SetCommand` or any other write:
+
+```bash
+python -m pyintellicenter.capture probes --issue 99      # show what would be sent
+python -m pyintellicenter.capture record --host 192.168.1.50 --issue 99 --duration 600
+python -m pyintellicenter.capture replay intellicenter-capture-*/transcript.jsonl
+```
+
+See [docs/CAPTURE.md](docs/CAPTURE.md) for the command for each issue, the
+redaction rules and the offline replay server.
+
 ## Installation
 
 See **[INSTALL.md](INSTALL.md)** for the complete guide.

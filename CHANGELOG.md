@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `python -m pyintellicenter.capture`, a read-only capture and replay tool for
+  sanitized panel evidence (#99, #100, #101, #102, #103, #104, #105, #106,
+  #107, #132):
+  - `record` writes a redacted, timestamped JSON Lines transcript. It covers
+    discovery, the per-issue reads, the notifications during a passive window,
+    and disconnect/reconnect timing with a full re-read after each reconnect.
+    It also writes one `CHECKLIST-<issue>.md` per issue.
+  - `probes` prints the exact requests without connecting.
+  - `replay` summarises a transcript and checks its redaction.
+  - `serve` replays a transcript as an offline fake panel bound to 127.0.0.1.
+  - Every request the tool sends passes a read-only allowlist (`check_read_only`). The tool
+    has no write mode. Reads whose arguments are unverified (`GetRemotes`,
+    `GetStatusMessageFlags`, `ReadHistoryMessage`) need `--experimental`.
+    History times are only the caller's verbatim strings.
+  - See `docs/CAPTURE.md`.
 - Typed read-only observation parsers in `pyintellicenter.observations`. They
   perform no network I/O and add no writers, and unknown values stay raw:
   - `observe_permission` / `PermissionRecord` for PERMIT objects. The passcode

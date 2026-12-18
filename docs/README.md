@@ -8,6 +8,7 @@ Documentation for pyintellicenter.
 | [USAGE.md](USAGE.md) | Usage guide and examples |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Common problems and fixes |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Development environment and workflow |
+| [CAPTURE.md](CAPTURE.md) | Read-only capture and replay tool for sanitized panel evidence, with a command per issue |
 
 ## Reference
 
