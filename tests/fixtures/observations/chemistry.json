@@ -1,0 +1,10 @@
+{
+  "provenance": "synthetic",
+  "note": "Synthetic CHEM objects for parser tests only. No IntelliBlue subtype, OPSTATE enum or BODY/PUMP/TIME encoding is established.",
+  "objects": [
+    {"objnam": "CHM01", "params": {"OBJTYP": "CHEM", "SUBTYP": "ICHLOR", "BODY": "B1101", "PRIM": "50"}},
+    {"objnam": "CHM02", "params": {"OBJTYP": "CHEM", "SUBTYP": "ICHEM", "BODY": "B1101 B1202"}},
+    {"objnam": "CHM03", "params": {"OBJTYP": "CHEM", "SUBTYP": "FIXTURE-NEW", "BODY": "B1101", "PUMP": "PMP01", "TIME": "fixture-time", "OPSTATE": "fixture-opstate-7"}},
+    {"objnam": "CHM04", "params": {"OBJTYP": "CHEM", "OPSTATE": null}}
+  ]
+}

@@ -81,3 +81,14 @@ known. Keep #101 open while local availability and semantics remain unresolved.
 
 HA ingestion is a separate dependency: see the integration's
 [stored-history assessment](https://github.com/joyfulhouse/intellicenter/blob/main/docs/stored-history.md).
+
+## Typed read-only envelope (2026-12)
+
+`observe_history_frames(frames, message_id=...)` correlates frames the caller
+already received to one `ReadHistoryMessage` request ID. It returns a
+`HistoryObservation` with the frame count, the count of uncorrelated or
+malformed frames, the raw response codes and each frame's raw `objectList`,
+with credential keys removed. `complete` is always None because completion
+semantics are unknown. No sample or series schema is invented, and no request
+is sent. The envelope stays outside `PoolModel`. Tests use synthetic frames
+only. This does not change the retrieval gate above.

@@ -19,11 +19,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `probes` prints the exact requests without connecting.
   - `replay` summarises a transcript and checks its redaction.
   - `serve` replays a transcript as an offline fake panel bound to 127.0.0.1.
-  - Every request passes a read-only allowlist (`check_read_only`). The tool
+  - Every request the tool sends passes a read-only allowlist (`check_read_only`). The tool
     has no write mode. Reads whose arguments are unverified (`GetRemotes`,
     `GetStatusMessageFlags`, `ReadHistoryMessage`) need `--experimental`.
     History times are only the caller's verbatim strings.
   - See `docs/CAPTURE.md`.
+- Typed read-only observation parsers in `pyintellicenter.observations`. They
+  perform no network I/O and add no writers, and unknown values stay raw:
+  - `observe_permission` / `PermissionRecord` for PERMIT objects. The passcode
+    is never stored; only `passcode_present` is exposed, and no admin or
+    authorization booleans are derived (#105).
+  - `observe_remotes_response` and `observe_status_message_flags_response`
+    produce raw-preserving `QueryObservation` envelopes. `supported` is a
+    tri-state that is never False (#105, #102).
+  - `observe_history_frames` / `HistoryObservation` correlates
+    `ReadHistoryMessage` frames by messageID. `complete` is always None, and
+    no sample schema is defined (#101).
+  - `observe_chemistry` / `ChemistryObservation` and
+    `ICModelController.list_chemistry_observations()` flag unrecognized CHEM
+    subtypes without identifying them as IntelliBlue. OPSTATE stays raw (#103).
+  - `ScheduleInfo`, `observe_schedule`,
+    `ICModelController.get_schedule_info()` and `list_schedule_info()` parse
+    days and strict `HH,MM,SS` times, recognize START/STOP modes while keeping
+    them raw, and keep STATUS and ACT distinct. Schedule writes remain absent
+    (#99).
 
 ### Changed
 

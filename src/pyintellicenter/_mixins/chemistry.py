@@ -12,6 +12,7 @@ from typing import Any
 from ..attributes import (
     ALK_ATTR,
     CALC_ATTR,
+    CHEM_TYPE,
     CYACID_ATTR,
     ORPHI_ATTR,
     ORPLO_ATTR,
@@ -30,6 +31,7 @@ from ..attributes import (
     STATUS_ON,
     SUPER_ATTR,
 )
+from ..observations import ChemistryObservation, _pool_object_params, observe_chemistry
 from ._base import _MixinBase
 
 # Validation range constants for chemistry controllers
@@ -238,6 +240,17 @@ class _ChemistryMixin(_MixinBase):
                 f"({CYANURIC_ACID_MIN}-{CYANURIC_ACID_MAX} ppm)"
             )
         return await self._queue_property_change(chem_objnam, {CYACID_ATTR: str(value)})
+
+    def list_chemistry_observations(self) -> list[ChemistryObservation]:
+        """Read-only raw observations of every CHEM object in the model.
+
+        Unrecognized subtypes are flagged for review, not identified as any
+        product (#103). OPSTATE stays raw. No command is sent.
+        """
+        return [
+            observe_chemistry(obj.objnam, _pool_object_params(obj))
+            for obj in self._model.get_by_type(CHEM_TYPE)
+        ]
 
     def get_ph_setpoint(self, chem_objnam: str) -> float | None:
         """Get the current pH setpoint for a chemistry controller.

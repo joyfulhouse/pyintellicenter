@@ -1,0 +1,11 @@
+{
+  "provenance": "synthetic",
+  "note": "Synthetic ReadHistoryMessage frames for envelope tests only. No sample/series schema, time encoding or completion marker is established.",
+  "message_id": "fixture-history-1",
+  "frames": [
+    {"command": "ReadHistoryMessage", "messageID": "fixture-history-1", "response": "200", "objectList": [{"fixture-series": "fixture-a", "values": [1, 2]}]},
+    {"command": "NotifyList", "messageID": "fixture-other", "objectList": [{"objnam": "B1101", "params": {"TEMP": "80"}}]},
+    {"command": "ReadHistoryMessage", "messageID": "fixture-history-1", "response": "200", "objectList": []},
+    {"command": "ReadHistoryMessage", "messageID": "fixture-history-1", "response": "fixture-code"}
+  ]
+}

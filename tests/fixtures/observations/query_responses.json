@@ -1,0 +1,10 @@
+{
+  "provenance": "synthetic",
+  "note": "Synthetic GetQuery envelopes for parser tests only. GetRemotes and GetStatusMessageFlags response schemas are NOT established; these shapes only exercise raw preservation.",
+  "remotes_success": {"command": "SendQuery", "messageID": "fixture-q-1", "queryName": "GetRemotes", "response": "200", "answer": [{"objnam": "fixture-remote-1", "params": {"SNAME": "fixture remote", "FIXTUREKEY": "fixture-value", "PASSWRD": "fixture-secret-2"}}]},
+  "remotes_empty": {"command": "SendQuery", "messageID": "fixture-q-2", "queryName": "GetRemotes", "response": "200", "answer": []},
+  "remotes_error": {"command": "SendQuery", "messageID": "fixture-q-3", "queryName": "GetRemotes", "response": "400", "description": "fixture error text"},
+  "flags_success": {"command": "SendQuery", "messageID": "fixture-q-4", "queryName": "GetStatusMessageFlags", "response": "200", "answer": {"FIXTURE_FLAG_A": "fixture-a", "FIXTURE_FLAG_B": 0, "FIXTURE_FLAG_C": null}},
+  "flags_wrong_query": {"command": "SendQuery", "messageID": "fixture-q-5", "queryName": "GetRemotes", "response": "200", "answer": {"FIXTURE_FLAG_A": "fixture-a"}},
+  "flags_null_answer": {"command": "SendQuery", "messageID": "fixture-q-6", "queryName": "GetStatusMessageFlags", "response": "200", "answer": null}
+}

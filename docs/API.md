@@ -233,6 +233,9 @@ circuit = controller.get_schedule_circuit("SCH01")  # objnam of controlled circu
 start = controller.get_schedule_start_time("SCH01")  # Raw TIME string, no conversion
 stop = controller.get_schedule_stop_time("SCH01")  # Raw TIMOUT string, no conversion
 days = controller.get_schedule_days("SCH01")  # e.g. "MTWRFAU"
+info = controller.get_schedule_info("SCH01")  # ScheduleInfo | None, read-only
+infos = controller.list_schedule_info()  # list[ScheduleInfo]
+chem = controller.list_chemistry_observations()  # list[ChemistryObservation]
 
 
 # Update callback
@@ -587,3 +590,41 @@ connection generation independently of cached parameter values. Missing receipts
 remain unknown; recent receipt is not a guarantee of device freshness or complete
 inventory. See [Field receipt provenance](FIELD_RECEIPTS.md) for lifecycle,
 unchanged-value, removal, and compatibility semantics.
+
+## Read-only observations
+
+`pyintellicenter.observations` parses data the caller already holds. It
+performs no network I/O and provides no writers. Each record is a frozen,
+slotted dataclass with a detached `raw` copy, so unknown values, field
+presence, nulls and JSON types survive. Credential keys (`PASSWRD`,
+`password`, `passcode`) are removed at every depth.
+
+```python
+from pyintellicenter import (
+    observe_permission,          # PERMIT -> PermissionRecord (#105)
+    observe_remotes_response,    # GetRemotes -> QueryObservation (#105)
+    observe_status_message_flags_response,  # GetStatusMessageFlags (#102)
+    observe_query_response,      # any GetQuery envelope
+    observe_history_frames,      # ReadHistoryMessage frames -> HistoryObservation (#101)
+    observe_chemistry,           # CHEM -> ChemistryObservation (#103)
+    observe_schedule,            # SCHED -> ScheduleInfo (#99)
+)
+
+record = observe_permission("U0000", params)
+record.passcode_present  # True / False / None; the passcode itself is never kept
+record.enable, record.show_menu, record.timeout, record.subtype  # raw
+
+obs = observe_remotes_response(response)
+obs.supported  # True only for explicit "200" with data; otherwise None, never False
+obs.response_code, obs.query_name, obs.answer  # raw
+
+history = observe_history_frames(frames, message_id="req-1")
+history.frame_count, history.object_lists, history.complete  # complete is always None
+```
+
+`supported`, `known_subtype` and `passcode_present` are observations of the
+supplied data. They do not claim device capability, product identity or
+authorization. See the evidence documents:
+[access](ACCESS_CAPABILITIES.md), [alerts](ALERT_PREFERENCES.md),
+[history](STORED_HISTORY.md), [IntelliBlue](INTELLIBLUE.md) and
+[schedules](SCHEDULE_MANAGEMENT.md).
