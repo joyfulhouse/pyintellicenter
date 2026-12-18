@@ -221,7 +221,7 @@ from .types import (
     ResponseMessage,
 )
 
-__version__ = "0.5.0b1"
+__version__ = "0.5.0b2"
 
 __all__ = [
     # Version

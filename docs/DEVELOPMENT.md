@@ -51,8 +51,13 @@ uv run python scripts/test_discovery_live.py
 
 ## Releasing
 
-1. Bump the version in `pyproject.toml`.
+1. Bump the version in `pyproject.toml`, `src/pyintellicenter/__init__.py` and
+   `uv.lock` (`uv lock`).
 2. Update `CHANGELOG.md` — move `[Unreleased]` items under a new versioned section,
    add the date, and update the compare links footer.
-3. Commit and tag: `git tag v<version> && git push --tags`.
-4. The `publish.yml` GitHub Actions workflow publishes to PyPI on tag push.
+3. Merge the release PR, then publish a GitHub release whose tag is exactly
+   `v<version>` on the merge commit (mark betas such as `0.5.0b2` as a pre-release).
+4. Publishing the release runs `publish.yml`: it first runs
+   `scripts/check_release_version.py "$RELEASE_TAG"`, which fails the run unless the
+   tag is `v` + `project.version` and `__version__` agrees, then builds and publishes
+   to TestPyPI and PyPI with attestations.

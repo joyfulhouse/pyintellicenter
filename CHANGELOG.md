@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0b2] - 2026-12-18
+
+### Changed
+
+- `PermissionRecord`, `QueryObservation`, `HistoryObservation`,
+  `ChemistryObservation`, `ScheduleInfo`, `EventState` and
+  `FirmwareUpdateState` hold dicts, so they are now explicitly unhashable
+  (`__hash__ = None`). `hash()` raises `TypeError: unhashable type` up front,
+  and `isinstance(x, collections.abc.Hashable)` is False. Before, `hash()`
+  failed inside the generated hash with `unhashable type: 'dict'`. Equality
+  is unchanged.
+- `publish.yml` now refuses a release whose tag is not exactly
+  `v<project.version>`, or whose `__version__` differs
+  (`scripts/check_release_version.py`).
+- The capture email-regex linearity test compares growth ratios instead of
+  using a wall-clock bound.
+
 ## [0.5.0b1] - 2026-12-18
 
 ### Added
@@ -1080,7 +1097,8 @@ First stable release of pyintellicenter.
 - `orjson` for fast JSON serialization
 - Python 3.11+ required
 
-[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.5.0b1...HEAD
+[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.5.0b2...HEAD
+[0.5.0b2]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.5.0b1...v0.5.0b2
 [0.5.0b1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.4.0...v0.5.0b1
 [0.4.0]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3...v0.3.4
