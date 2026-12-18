@@ -68,9 +68,9 @@ Versions are compared as raw `VER` strings, without the IC-field parsing that
 the Color Sync gate applies (#134). Real panels report composite values such
 as `IC: 1.064 , ICWEB:2021-10-19 1.007`, so a contract must record the exact
 raw source and target strings from its capture; `installed_version` is also
-the raw string. Admission
-and the actual transport write recheck eligibility; the request captures its
-connection and shares the controller's mutation lock with existing writers.
+the raw string. Admission and the actual transport write recheck
+eligibility; the request captures its connection and shares the controller's
+mutation lock with existing writers.
 The app-established install encoding is `_5451.IN="YES"`.
 
 At most one install request is admitted per controller instance, including after
