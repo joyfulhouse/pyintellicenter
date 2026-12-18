@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Pin every mixed Color Sync prestate, including individually driven GLOW
-  children with the parent off, as a pre-dispatch rejection (#132).
+- Add a regression test pinning every mixed Color Sync prestate, including
+  individually driven GLOW children with the parent off, as a pre-dispatch
+  rejection (#132). No behaviour change.
 
 ## [0.4.0] - 2026-12-14
 
