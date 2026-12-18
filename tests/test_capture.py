@@ -1,0 +1,714 @@
+"""Tests for the read-only capture and replay tool.
+
+Every panel in this file is SYNTHETIC: a local fake server with made-up
+objects. Nothing here is panel evidence, and no test connects to hardware.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+from typing import TYPE_CHECKING, Any
+
+import orjson
+import pytest
+
+from pyintellicenter.capture import (
+    ISSUES,
+    PROBES,
+    CaptureOptions,
+    ReadOnlyViolation,
+    Redactor,
+    ReplayServer,
+    TranscriptError,
+    build_requests,
+    check_read_only,
+    find_unredacted,
+    load_transcript,
+    render_checklists,
+    run_capture,
+    select_probes,
+    summarize_transcript,
+)
+from pyintellicenter.capture.__main__ import main
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+SECRET_PASSCODE = "8642"
+OWNER_EMAIL = "owner@example.com"
+PANEL_MAC = "00:11:22:aa:bb:cc"
+
+SYNTHETIC_OBJECTS: dict[str, dict[str, Any]] = {
+    "_5451": {
+        "OBJTYP": "SYSTEM",
+        "VER": "IC: 1.064 , ICWEB:2021-10-19 1.007",
+        "MODE": "ENGLISH",
+        "UPDATE": "0",
+        "IN": "NO",
+        "PROGRESS": "0",
+        "AUTO": "OFF",
+        "PROPNAME": "Synthetic Residence",
+        "ADDRESS": "1 Example Way",
+        "CITY": "Exampletown",
+        "STATE": "CA",
+        "ZIP": "00000",
+        "EMAIL": OWNER_EMAIL,
+        "PHONE": "555-0100",
+        "NAME": "Pat Example",
+        "LOCX": "-120.5",
+        "LOCY": "35.5",
+        "SNAME": "a1b2c3d4-unique-system-id",
+    },
+    "_C10C": {"OBJTYP": "SYSTIM", "MIN": "10,20,30", "DAY": "12,18,26", "ZIP": "00000"},
+    "_FDR": {"OBJTYP": "FDR", "EVENTSTATUS": "idle-synthetic", "EVENTID": "0"},
+    "C0002": {"OBJTYP": "CIRCUIT", "SUBTYP": "GLOW", "SNAME": "Spa Light", "USE": "REDR"},
+    "C0004": {"OBJTYP": "CIRCUIT", "SUBTYP": "GLOW", "SNAME": "Pool Light", "USE": "ROMAN"},
+    "GRP02": {"OBJTYP": "CIRCUIT", "SUBTYP": "LITSHO", "SNAME": "Lights", "OBJLIST": []},
+    "GRP02A": {"OBJTYP": "CIRCGRP", "PARENT": "GRP02", "CIRCUIT": "C0002"},
+    "SCH01": {
+        "OBJTYP": "SCHED",
+        "SNAME": "Filter",
+        "CIRCUIT": "C0006",
+        "DAY": "MTWRFAU",
+        "TIME": "08,00,00",
+        "TIMOUT": "17,00,00",
+        "STATUS": "ON",
+        "ACT": "OFF",
+    },
+    "U0001": {"OBJTYP": "PERMIT", "SUBTYP": "ADV", "ENABLE": "ON", "PASSWRD": SECRET_PASSCODE},
+    "U0002": {"OBJTYP": "PERMIT", "SUBTYP": "BASIC", "ENABLE": "OFF", "PASSWRD": ""},
+    "REM01": {"OBJTYP": "REMOTE", "SUBTYP": "IS4", "SNAME": "Spa side", "ENABLE": "ON"},
+    "CHM01": {"OBJTYP": "CHEM", "SUBTYP": "ICHLOR", "BODY": "B1101", "STATE": "OK"},
+    "PMP01": {"OBJTYP": "PUMP", "SUBTYP": "VSF", "STATUS": "10", "RPM": "2000"},
+    "STS01": {"OBJTYP": "STATUS", "SUBTYP": "ALERT", "SNAME": "Synthetic alert"},
+}
+
+
+class SyntheticPanel:
+    """Minimal fake panel that logs every inbound command."""
+
+    def __init__(self, port: int = 0) -> None:
+        self.port = port
+        self.received: list[dict[str, Any]] = []
+        self.objects = {k: dict(v) for k, v in SYNTHETIC_OBJECTS.items()}
+        self._server: asyncio.Server | None = None
+        self._writers: list[asyncio.StreamWriter] = []
+
+    async def start(self) -> None:
+        self._server = await asyncio.start_server(self._client, "127.0.0.1", self.port)
+        self.port = self._server.sockets[0].getsockname()[1]
+
+    async def stop(self) -> None:
+        for writer in self._writers:
+            writer.close()
+        self._writers.clear()
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+
+    async def notify(self, objnam: str, **params: Any) -> None:
+        frame = {"command": "NotifyList", "objectList": [{"objnam": objnam, "params": params}]}
+        for writer in list(self._writers):
+            writer.write(orjson.dumps(frame) + b"\r\n")
+            await writer.drain()
+
+    async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._writers.append(writer)
+        try:
+            while line := await reader.readline():
+                msg = orjson.loads(line)
+                self.received.append(msg)
+                reply = self._answer(msg)
+                reply["messageID"] = msg.get("messageID")
+                writer.write(orjson.dumps(reply) + b"\r\n")
+                await writer.drain()
+        except (ConnectionError, asyncio.CancelledError):
+            pass
+        finally:
+            if writer in self._writers:
+                self._writers.remove(writer)
+            writer.close()
+
+    def _select(self, condition: str, entry: dict[str, Any]) -> list[dict[str, Any]]:
+        keys = entry.get("keys") or []
+        objnam = entry.get("objnam")
+        wanted_type = None
+        if condition.replace(" ", "").startswith("OBJTYP="):
+            wanted_type = condition.replace(" ", "").split("=", 1)[1]
+        out = []
+        for name, obj in self.objects.items():
+            if objnam not in ("INCR", "ALL") and name != objnam:
+                continue
+            if wanted_type is not None and obj.get("OBJTYP") != wanted_type:
+                continue
+            out.append({"objnam": name, "params": {k: obj[k] for k in keys if k in obj}})
+        return out
+
+    def _answer(self, msg: dict[str, Any]) -> dict[str, Any]:
+        command = str(msg.get("command", ""))
+        if command.casefold() in {"getparamlist", "requestparamlist"}:
+            rows: list[dict[str, Any]] = []
+            for entry in msg.get("objectList", []):
+                rows.extend(self._select(str(msg.get("condition", "")), entry))
+            return {"command": "SendParamList", "response": "200", "objectList": rows}
+        if command == "GetQuery":
+            if msg.get("queryName") == "GetHardwareDefinition":
+                return {"command": "SendQuery", "response": "200", "answer": [{"objnam": "x"}]}
+            return {"command": "SendQuery", "response": "404", "answer": []}
+        return {"command": "Error", "response": "400"}
+
+
+@pytest.fixture
+async def panel():
+    server = SyntheticPanel()
+    await server.start()
+    yield server
+    await server.stop()
+
+
+def _transcript_bytes(out_dir: Path) -> bytes:
+    return (out_dir / "transcript.jsonl").read_bytes()
+
+
+# --------------------------------------------------------------------------
+# Read-only guard
+# --------------------------------------------------------------------------
+
+
+class TestReadOnlyGuard:
+    @pytest.mark.parametrize(
+        ("command", "fields"),
+        [
+            ("SetParamList", {"objectList": [{"objnam": "C0002", "params": {"STATUS": "ON"}}]}),
+            ("SETPARAMLIST", {"objectList": []}),
+            ("SetCommand", {"method": "SetStatusMessageFlags", "arguments": {}}),
+            ("CreateObject", {"objectList": [{"objtyp": "SCHED"}]}),
+            ("CREATEOBJECT", {}),
+            ("DeleteObject", {}),
+            ("ClearParam", {}),
+            ("ReleaseParamList", {}),
+            ("NotifyList", {}),
+            ("GetParamList", {"objectList": [{"objnam": "C0002", "params": {"STATUS": "ON"}}]}),
+            ("GetParamList", {"objectList": [{"objnam": "C0002", "keys": ["STATUS"]}], "x": 1}),
+            ("RequestParamList", {"objectList": [{"objnam": "C0002", "params": {}}]}),
+            ("GetQuery", {"queryName": "DeleteRemote", "arguments": ""}),
+            ("GetQuery", {"queryName": "GetRemotes", "arguments": "", "method": "x"}),
+            ("ReadHistoryMessage", {"timeStart": 1, "timeEnd": "x"}),
+            ("ReadHistoryMessage", {"timeStart": "a", "timeEnd": "b", "objectList": []}),
+            ("", {}),
+        ],
+    )
+    def test_rejects_writes_and_unknown_shapes(self, command: str, fields: dict[str, Any]):
+        with pytest.raises(ReadOnlyViolation):
+            check_read_only(command, fields)
+
+    def test_rejects_object_entries_with_unexpected_keys(self):
+        with pytest.raises(ReadOnlyViolation):
+            check_read_only(
+                "GetParamList",
+                {"condition": "", "objectList": [{"objnam": "INCR", "keys": [], "value": 1}]},
+            )
+
+    def test_accepts_known_reads(self):
+        check_read_only(
+            "GetParamList",
+            {"condition": "OBJTYP=SCHED", "objectList": [{"objnam": "INCR", "keys": ["DAY"]}]},
+        )
+        check_read_only("RequestParamList", {"objectList": [{"objnam": "_FDR", "keys": ["X"]}]})
+        check_read_only("GetQuery", {"queryName": "GetHardwareDefinition", "arguments": ""})
+        check_read_only("ReadHistoryMessage", {"timeStart": "a", "timeEnd": "b"})
+
+    @pytest.mark.parametrize("include_experimental", [False, True])
+    def test_every_probe_request_is_read_only(self, include_experimental: bool):
+        options = CaptureOptions(
+            host="127.0.0.1",
+            experimental=include_experimental,
+            history_start="S",
+            history_end="E",
+        )
+        probes = select_probes(None, experimental=include_experimental)
+        assert probes
+        for probe in probes:
+            for command, fields in build_requests(probe, options, {}):
+                check_read_only(command, fields)  # never raises
+
+
+# --------------------------------------------------------------------------
+# Probe catalogue
+# --------------------------------------------------------------------------
+
+
+class TestProbes:
+    def test_every_issue_in_scope_has_a_default_probe(self):
+        expected = {99, 100, 101, 102, 103, 104, 105, 106, 107, 132}
+        assert set(ISSUES) == expected
+        default_ids = {p.id for p in select_probes(None, experimental=False)}
+        for issue in expected - {101}:
+            assert any(issue in p.issues and p.id in default_ids for p in PROBES), issue
+
+    def test_history_probe_is_experimental_and_needs_explicit_times(self):
+        history = [p for p in PROBES if 101 in p.issues and p.command == "ReadHistoryMessage"]
+        assert history and all(p.experimental for p in history)
+        options = CaptureOptions(host="h", experimental=True)
+        assert build_requests(history[0], options, {}) == []
+        options = CaptureOptions(host="h", experimental=True, history_start="A", history_end="B")
+        assert build_requests(history[0], options, {}) == [
+            ("ReadHistoryMessage", {"timeStart": "A", "timeEnd": "B"})
+        ]
+
+    def test_experimental_probes_excluded_by_default(self):
+        default = select_probes(None, experimental=False)
+        assert not any(p.experimental for p in default)
+        names = {p.fields.get("queryName") for p in select_probes(None, experimental=True)}
+        assert {"GetRemotes", "GetStatusMessageFlags"} <= names
+
+    def test_issue_selection_limits_probes(self):
+        probes = select_probes([107], experimental=False)
+        assert probes and all(107 in p.issues for p in probes)
+
+    def test_unknown_issue_rejected(self):
+        with pytest.raises(ValueError):
+            select_probes([1], experimental=False)
+
+    def test_probe_ids_unique(self):
+        ids = [p.id for p in PROBES]
+        assert len(ids) == len(set(ids))
+
+    def test_system_snapshot_does_not_request_personal_fields(self):
+        for probe in PROBES:
+            keys = {k for entry in probe.fields.get("objectList", []) for k in entry["keys"]}
+            assert not keys & {"ADDRESS", "EMAIL", "PHONE", "NAME", "PROPNAME", "LOCX", "ZIP"}
+
+    def test_subscription_uses_objects_from_snapshot(self):
+        sub = next(p for p in PROBES if p.id == "schedules.subscribe")
+        options = CaptureOptions(host="h")
+        assert build_requests(sub, options, {}) == []
+        reqs = build_requests(sub, options, {"schedules.snapshot": ["SCH01", "SCH02"]})
+        assert reqs[0][0] == "RequestParamList"
+        assert [e["objnam"] for e in reqs[0][1]["objectList"]] == ["SCH01", "SCH02"]
+
+
+# --------------------------------------------------------------------------
+# Redaction
+# --------------------------------------------------------------------------
+
+
+class TestRedactor:
+    def test_passcodes_become_presence_markers(self):
+        r = Redactor()
+        out = r.redact({"objnam": "U1", "params": {"PASSWRD": "1234", "ENABLE": "ON"}})
+        assert out["params"]["PASSWRD"] == "<redacted:present>"
+        assert r.redact({"PASSWRD": ""}) == {"PASSWRD": "<redacted:empty>"}
+        assert r.redact({"passcode": None}) == {"passcode": None}
+        assert r.redact({"Password": 1234}) == {"Password": "<redacted:int>"}
+
+    def test_system_personal_fields_redacted_but_chemistry_state_kept(self):
+        r = Redactor()
+        system = r.redact({"objnam": "_5451", "params": SYNTHETIC_OBJECTS["_5451"]})
+        params = system["params"]
+        for key in ("PROPNAME", "ADDRESS", "CITY", "STATE", "ZIP", "EMAIL", "PHONE", "NAME"):
+            assert params[key] == "<redacted>", key
+        assert params["LOCX"] == "<redacted>"
+        assert params["SNAME"] == "<system-name>"
+        assert params["VER"] == SYNTHETIC_OBJECTS["_5451"]["VER"]
+        chem = r.redact({"objnam": "CHM01", "params": {"OBJTYP": "CHEM", "STATE": "OK"}})
+        assert chem["params"]["STATE"] == "OK"
+        assert r.redact({"OBJTYP": "SYSTEM", "STATE": "CA"})["STATE"] == "<redacted>"
+
+    def test_network_identifiers_pseudonymised_consistently(self):
+        r = Redactor(host="192.168.1.50")
+        a = r.redact({"x": "panel at 192.168.1.50", "m": PANEL_MAC, "e": OWNER_EMAIL})
+        b = r.redact({"y": "192.168.1.50", "z": "10.0.0.9", "m": PANEL_MAC.upper()})
+        assert a["x"] == "panel at <host>"
+        assert b["y"] == "<host>"
+        assert b["z"] == "<ip-1>"
+        assert a["m"] == b["m"] == "<mac-1>"
+        assert a["e"] == "<email-1>"
+
+    def test_dash_mac_and_unit_names(self):
+        r = Redactor()
+        assert r.redact("00-11-22-AA-BB-CC") == "<mac-1>"
+        assert r.unit_name("Pentair: AA-BB-CC") == "<unit-1>"
+        assert r.unit_name("Pentair: AA-BB-CC") == "<unit-1>"
+
+    def test_input_not_mutated_and_types_preserved(self):
+        r = Redactor()
+        source = {"objectList": [{"params": {"PASSWRD": "1", "N": 3, "L": [1, None]}}]}
+        snapshot = json.dumps(source)
+        out = r.redact(source)
+        assert json.dumps(source) == snapshot
+        assert out["objectList"][0]["params"]["N"] == 3
+        assert out["objectList"][0]["params"]["L"] == [1, None]
+
+    def test_optional_name_pseudonyms(self):
+        r = Redactor(pseudonymize_names=True)
+        a = r.redact({"objnam": "C1", "params": {"SNAME": "Pat's spa"}})
+        b = r.redact({"objnam": "C2", "params": {"SNAME": "Pat's spa"}})
+        assert a["params"]["SNAME"] == b["params"]["SNAME"] == "<name-1>"
+
+    def test_find_unredacted_detects_leaks(self, tmp_path: Path):
+        good = tmp_path / "t.jsonl"
+        good.write_text(
+            json.dumps({"type": "header", "format": "pyintellicenter-capture", "version": 1})
+            + "\n"
+            + json.dumps({"type": "response", "payload": {"PASSWRD": "<redacted:present>"}})
+            + "\n"
+        )
+        assert find_unredacted(load_transcript(good)) == []
+        bad = tmp_path / "b.jsonl"
+        bad.write_text(
+            json.dumps({"type": "header", "format": "pyintellicenter-capture", "version": 1})
+            + "\n"
+            + json.dumps({"type": "response", "payload": {"PASSWRD": "1234", "ip": "10.1.1.1"}})
+            + "\n"
+        )
+        findings = find_unredacted(load_transcript(bad))
+        assert any("PASSWRD" in f for f in findings)
+        assert any("IPv4" in f for f in findings)
+
+
+# --------------------------------------------------------------------------
+# Recording against a synthetic panel
+# --------------------------------------------------------------------------
+
+
+class TestRecord:
+    async def test_records_redacted_read_only_transcript(self, panel: SyntheticPanel, tmp_path):
+        out = tmp_path / "cap"
+        options = CaptureOptions(
+            host="127.0.0.1", port=panel.port, duration=0.6, out_dir=out, reconnect=False
+        )
+
+        async def push_notification() -> None:
+            await asyncio.sleep(0.3)
+            await panel.notify("_FDR", EVENTSTATUS="running-synthetic", EVENTID="7")
+            await panel.notify("_5451", EMAIL=OWNER_EMAIL, PROGRESS="10")
+
+        task = asyncio.create_task(push_notification())
+        result = await run_capture(options)
+        await task
+
+        # Read-only: the panel never received anything but allowlisted reads.
+        commands = {m["command"] for m in panel.received}
+        assert commands <= {"GetParamList", "RequestParamList", "GetQuery"}
+        for msg in panel.received:
+            for entry in msg.get("objectList", []):
+                assert "params" not in entry
+
+        raw = _transcript_bytes(out)
+        assert SECRET_PASSCODE.encode() not in raw
+        assert OWNER_EMAIL.encode() not in raw
+        assert b"Pat Example" not in raw
+        assert b"1 Example Way" not in raw
+        assert b"127.0.0.1" not in raw
+        assert b"<redacted:present>" in raw
+
+        transcript = load_transcript(out / "transcript.jsonl")
+        assert transcript.header["read_only"] is True
+        assert transcript.header["format"] == "pyintellicenter-capture"
+        types = [r["type"] for r in transcript.records]
+        assert types[0] == "event" and transcript.records[0]["event"] == "connected"
+        assert types[-1] == "event" and transcript.records[-1]["event"] == "finished"
+        notes = [r for r in transcript.records if r["type"] == "notification"]
+        assert any(
+            o["objnam"] == "_FDR" and o["params"]["EVENTSTATUS"] == "running-synthetic"
+            for n in notes
+            for o in n["payload"]["objectList"]
+        )
+        seqs = [r["seq"] for r in transcript.records]
+        assert seqs == sorted(seqs)
+        assert all(r["t"] >= 0 and r["utc"].endswith("Z") for r in transcript.records)
+        assert find_unredacted(transcript) == []
+
+        # Each request is paired with a response or an error record.
+        summary = summarize_transcript(transcript)
+        assert summary["probes"]["schedules.snapshot"]["status"] == "ok"
+        assert summary["probes"]["schedules.snapshot"]["objects"] == 1
+        assert summary["probes"]["remotes.snapshot"]["objects"] == 1
+        assert summary["probes"]["fdr.snapshot"]["status"] == "ok"
+        assert summary["notifications"]["_FDR"] == {"EVENTID", "EVENTSTATUS"}
+        assert not any(p.experimental for p in PROBES if p.id in summary["probes"])
+
+        assert result.transcript_path == out / "transcript.jsonl"
+        assert {p.name for p in result.checklist_paths} == {
+            f"CHECKLIST-{n}.md" for n in sorted(ISSUES)
+        }
+
+    async def test_experimental_probes_record_panel_errors(self, panel: SyntheticPanel, tmp_path):
+        out = tmp_path / "cap"
+        options = CaptureOptions(
+            host="127.0.0.1",
+            port=panel.port,
+            duration=0,
+            out_dir=out,
+            issues=(101, 102, 105),
+            experimental=True,
+            history_start="START-VERBATIM",
+            history_end="END-VERBATIM",
+        )
+        await run_capture(options)
+        sent = [m for m in panel.received if m["command"] == "ReadHistoryMessage"]
+        assert sent and sent[0]["timeStart"] == "START-VERBATIM"
+        summary = summarize_transcript(load_transcript(out / "transcript.jsonl"))
+        assert summary["probes"]["history.read"]["status"] == "error"
+        assert summary["probes"]["history.read"]["code"] == "400"
+        assert summary["probes"]["remotes.query"]["code"] == "404"
+        assert summary["probes"]["alerts.flags_query"]["status"] == "error"
+        checklist = (out / "CHECKLIST-101.md").read_text()
+        assert "history.read" in checklist and "error 400" in checklist
+
+    async def test_history_skipped_without_times(self, panel: SyntheticPanel, tmp_path):
+        out = tmp_path / "cap"
+        options = CaptureOptions(
+            host="127.0.0.1", port=panel.port, duration=0, out_dir=out, issues=(101,)
+        )
+        await run_capture(options)
+        assert not any(m["command"] == "ReadHistoryMessage" for m in panel.received)
+        checklist = (out / "CHECKLIST-101.md").read_text()
+        assert "not run" in checklist
+
+    async def test_records_disconnect_and_resnapshots_after_reconnect(self, tmp_path):
+        first = SyntheticPanel()
+        await first.start()
+        port = first.port
+        out = tmp_path / "cap"
+        options = CaptureOptions(
+            host="127.0.0.1",
+            port=port,
+            duration=3.0,
+            out_dir=out,
+            issues=(132,),
+            reconnect=True,
+            reconnect_delay=0.2,
+        )
+        second = SyntheticPanel(port=port)
+
+        async def restart() -> None:
+            await asyncio.sleep(0.4)
+            await first.stop()
+            await asyncio.sleep(0.5)
+            await second.start()
+
+        task = asyncio.create_task(restart())
+        try:
+            await run_capture(options)
+        finally:
+            await task
+            await second.stop()
+        transcript = load_transcript(out / "transcript.jsonl")
+        events = [r["event"] for r in transcript.records if r["type"] == "event"]
+        assert "disconnected" in events
+        assert "reconnected" in events
+        reconnected = next(r for r in transcript.records if r.get("event") == "reconnected")
+        assert reconnected["detail"]["outage_seconds"] > 0
+        # The light snapshot was repeated on the new connection.
+        assert any(m["command"] == "GetParamList" for m in second.received)
+        assert all(
+            m["command"] in {"GetParamList", "RequestParamList", "GetQuery"}
+            for m in second.received
+        )
+
+    async def test_connection_failure_is_recorded(self, tmp_path):
+        out = tmp_path / "cap"
+        # Bind then close to get a port with nothing listening.
+        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+        port = probe.sockets[0].getsockname()[1]
+        probe.close()
+        await probe.wait_closed()
+        options = CaptureOptions(host="127.0.0.1", port=port, duration=0, out_dir=out)
+        result = await run_capture(options)
+        assert result.connected is False
+        transcript = load_transcript(out / "transcript.jsonl")
+        assert any(r.get("event") == "connect_failed" for r in transcript.records)
+        assert b"127.0.0.1" not in _transcript_bytes(out)
+
+    async def test_refuses_to_overwrite_existing_transcript(self, panel: SyntheticPanel, tmp_path):
+        out = tmp_path / "cap"
+        out.mkdir()
+        (out / "transcript.jsonl").write_text("keep")
+        options = CaptureOptions(host="127.0.0.1", port=panel.port, duration=0, out_dir=out)
+        with pytest.raises(FileExistsError):
+            await run_capture(options)
+        assert (out / "transcript.jsonl").read_text() == "keep"
+        assert panel.received == []
+
+
+# --------------------------------------------------------------------------
+# Transcript loading, checklists and replay
+# --------------------------------------------------------------------------
+
+
+class TestReplay:
+    async def _record(self, panel: SyntheticPanel, out: Path) -> Path:
+        options = CaptureOptions(host="127.0.0.1", port=panel.port, duration=0.3, out_dir=out)
+
+        async def push() -> None:
+            await asyncio.sleep(0.15)
+            await panel.notify("SCH01", ACT="ON")
+
+        task = asyncio.create_task(push())
+        await run_capture(options)
+        await task
+        return out / "transcript.jsonl"
+
+    def test_rejects_malformed_transcripts(self, tmp_path: Path):
+        empty = tmp_path / "e.jsonl"
+        empty.write_text("")
+        with pytest.raises(TranscriptError):
+            load_transcript(empty)
+        wrong = tmp_path / "w.jsonl"
+        wrong.write_text(json.dumps({"type": "header", "format": "other", "version": 1}) + "\n")
+        with pytest.raises(TranscriptError):
+            load_transcript(wrong)
+        future = tmp_path / "f.jsonl"
+        future.write_text(
+            json.dumps({"type": "header", "format": "pyintellicenter-capture", "version": 99})
+        )
+        with pytest.raises(TranscriptError):
+            load_transcript(future)
+        garbage = tmp_path / "g.jsonl"
+        garbage.write_text(
+            json.dumps({"type": "header", "format": "pyintellicenter-capture", "version": 1})
+            + "\n{not json\n"
+        )
+        with pytest.raises(TranscriptError):
+            load_transcript(garbage)
+
+    async def test_replay_server_round_trip(self, panel: SyntheticPanel, tmp_path: Path):
+        path = await self._record(panel, tmp_path / "a")
+        transcript = load_transcript(path)
+        original = summarize_transcript(transcript)
+
+        async with ReplayServer(transcript) as replay:
+            assert replay.host == "127.0.0.1"
+            options = CaptureOptions(
+                host=replay.host, port=replay.port, duration=0.3, out_dir=tmp_path / "b"
+            )
+            await run_capture(options)
+            # Writes are refused by the replay server, never "applied".
+            reader, writer = await asyncio.open_connection(replay.host, replay.port)
+            writer.write(
+                orjson.dumps(
+                    {
+                        "command": "SetParamList",
+                        "messageID": "w1",
+                        "objectList": [{"objnam": "C0002", "params": {"STATUS": "ON"}}],
+                    }
+                )
+                + b"\r\n"
+            )
+            await writer.drain()
+            reply = orjson.loads(await asyncio.wait_for(reader.readline(), 2))
+            writer.close()
+            with contextlib.suppress(Exception):
+                await writer.wait_closed()
+        assert reply["messageID"] == "w1"
+        assert reply["response"] != "200"
+
+        replayed = summarize_transcript(load_transcript(tmp_path / "b" / "transcript.jsonl"))
+        for probe_id, info in original["probes"].items():
+            assert replayed["probes"][probe_id]["status"] == info["status"], probe_id
+            assert replayed["probes"][probe_id].get("objects") == info.get("objects"), probe_id
+        # Recorded notifications are replayed after subscriptions.
+        assert "SCH01" in replayed["notifications"]
+
+    async def test_render_checklists_from_transcript(self, panel: SyntheticPanel, tmp_path):
+        path = await self._record(panel, tmp_path / "a")
+        rendered = render_checklists(load_transcript(path), transcript_name="transcript.jsonl")
+        assert set(rendered) == set(ISSUES)
+        text = rendered[99]
+        assert "#99" in text
+        assert "schedules.snapshot" in text
+        assert "sha256" in text
+        assert "never sends" in text.lower()
+        assert "- [ ]" in text  # manual items left for the reporter
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+
+class TestCli:
+    def test_probes_prints_exact_requests(self, capsys):
+        assert main(["probes", "--issue", "105", "--experimental"]) == 0
+        out = json.loads(capsys.readouterr().out)
+        ids = {p["id"] for p in out}
+        assert {"permissions.snapshot", "remotes.query"} <= ids
+        assert all(p["read_only"] for p in out)
+
+    async def test_record_replay_and_checklist_commands(self, panel: SyntheticPanel, tmp_path):
+        out = tmp_path / "cli"
+        code = await asyncio.to_thread(
+            main,
+            [
+                "record",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(panel.port),
+                "--duration",
+                "0",
+                "--issue",
+                "99",
+                "--out",
+                str(out),
+            ],
+        )
+        assert code == 0
+        assert (out / "CHECKLIST-99.md").exists()
+        assert not (out / "CHECKLIST-100.md").exists()
+        assert await asyncio.to_thread(main, ["replay", str(out / "transcript.jsonl")]) == 0
+        regenerated = tmp_path / "regen"
+        assert (
+            await asyncio.to_thread(
+                main, ["checklist", str(out / "transcript.jsonl"), "--out", str(regenerated)]
+            )
+            == 0
+        )
+        assert (regenerated / "CHECKLIST-99.md").exists()
+
+    def test_replay_reports_leaks_with_nonzero_exit(self, tmp_path: Path, capsys):
+        bad = tmp_path / "b.jsonl"
+        bad.write_text(
+            json.dumps({"type": "header", "format": "pyintellicenter-capture", "version": 1})
+            + "\n"
+            + json.dumps({"type": "response", "payload": {"EMAIL": "a@b.example"}})
+            + "\n"
+        )
+        assert main(["replay", str(bad)]) == 1
+        assert "redaction check" in capsys.readouterr().out.lower()
+
+    def test_record_requires_host_or_discover(self, capsys):
+        with pytest.raises(SystemExit):
+            main(["record"])
+
+    async def test_discover_selects_single_unit(self, monkeypatch, panel: SyntheticPanel, tmp_path):
+        from pyintellicenter import ICUnit
+        from pyintellicenter.capture import _record
+
+        async def fake_discover(discovery_timeout: float = 0) -> list[ICUnit]:
+            return [ICUnit("Pentair: AA-BB-CC", "127.0.0.1", panel.port, 6680)]
+
+        monkeypatch.setattr(_record, "discover_intellicenter_units", fake_discover)
+        out = tmp_path / "d"
+        argv = ["record", "--discover", "--duration", "0", "--out", str(out)]
+        assert await asyncio.to_thread(main, argv) == 0
+        transcript = load_transcript(out / "transcript.jsonl")
+        discovery = next(r for r in transcript.records if r.get("event") == "discovery")
+        assert discovery["detail"]["units"][0]["name"] == "<unit-1>"
+        assert b"AA-BB-CC" not in _transcript_bytes(out)
+
+    def test_discover_with_multiple_units_requires_host(self, monkeypatch, tmp_path, capsys):
+        from pyintellicenter import ICUnit
+        from pyintellicenter.capture import _record
+
+        async def fake_discover(discovery_timeout: float = 0) -> list[ICUnit]:
+            return [ICUnit("a", "10.0.0.1", 6681, 6680), ICUnit("b", "10.0.0.2", 6681, 6680)]
+
+        monkeypatch.setattr(_record, "discover_intellicenter_units", fake_discover)
+        assert main(["record", "--discover", "--out", str(tmp_path / "m")]) == 2
+        assert "--host" in capsys.readouterr().err
