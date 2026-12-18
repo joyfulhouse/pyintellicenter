@@ -712,3 +712,186 @@ class TestCli:
         monkeypatch.setattr(_record, "discover_intellicenter_units", fake_discover)
         assert main(["record", "--discover", "--out", str(tmp_path / "m")]) == 2
         assert "--host" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------
+# Review follow-ups (PR #143): IPv6, host boundaries, passive window, errors
+# --------------------------------------------------------------------------
+
+
+class TestRedactionHardening:
+    SCOPED = "fe80::21a:2bff:fe3c:4d5e%eth0"
+
+    def test_scoped_link_local_host_never_leaks(self):
+        r = Redactor(self.SCOPED)
+        message = (
+            f"ICConnectionError('Failed to connect to {self.SCOPED}:6999: [Errno 111] "
+            "Connect call failed (\\'fe80::21a:2bff:fe3c:4d5e\\', 6999, 0, 2)')"
+        )
+        out = r.redact({"error": message})["error"]
+        assert "fe80" not in out.lower()
+        assert "4d5e" not in out
+        assert out.count("<host>") == 2
+
+    def test_other_ipv6_addresses_pseudonymised(self):
+        r = Redactor()
+        out = r.redact(["2001:db8::1", "addr 2001:db8::1 and fe80::1%en0", "::1"])
+        assert out[0] == "<ip6-1>"
+        assert out[1] == "addr <ip6-1> and <ip6-2>"
+        assert out[2] == "<ip6-3>"
+        # Times and versions are not addresses.
+        assert r.redact("10,20,30") == "10,20,30"
+        assert r.redact("12:30:00") == "12:30:00"
+        assert r.redact({"VER": "IC: 1.064 , ICWEB:2021-10-19 1.007"})["VER"].startswith("IC:")
+
+    def test_host_replacement_respects_boundaries(self):
+        r = Redactor("192.168.1.5")
+        assert r.text("192.168.1.50 and 192.168.1.5:6681") == "<ip-1> and <host>:6681"
+        bare = Redactor("pool")
+        assert bare.text("spool pump at pool") == "spool pump at pool"
+        fqdn = Redactor("panel.local")
+        assert fqdn.text("connect to panel.local:6681; mypanel.localx") == (
+            "connect to <host>:6681; mypanel.localx"
+        )
+
+    def test_separatorless_mac_pseudonymised_but_uuid_kept(self):
+        r = Redactor()
+        assert r.text("001A2B3C4D5E") == r.text("00:1a:2b:3c:4d:5e") == "<mac-1>"
+        uuid = "0b9f3c1e-6a2d-4c3b-9e8f-1a2b3c4d5e6f"
+        assert r.text(uuid) == uuid
+        assert r.text("123456789012") == "123456789012"
+
+    def test_leak_scan_covers_ipv6_mac_and_system_context(self, tmp_path: Path):
+        bad = tmp_path / "b.jsonl"
+        header = {"type": "header", "format": "pyintellicenter-capture", "version": 1}
+        rows = [
+            {"type": "event", "detail": {"error": "to fe80::21a:2bff:fe3c:4d5e"}},
+            {"type": "notification", "payload": {"m": "001A2B3C4D5E"}},
+            {"type": "response", "payload": {"objnam": "_5451", "params": {"NAME": "Pat"}}},
+            {"type": "response", "payload": {"OBJTYP": "SYSTEM", "STATE": "CA"}},
+        ]
+        bad.write_text("\n".join(json.dumps(x) for x in [header, *rows]) + "\n")
+        findings = find_unredacted(load_transcript(bad))
+        assert any("IPv6" in f for f in findings)
+        assert any("MAC" in f for f in findings)
+        assert sum("personal key" in f for f in findings) == 2
+        chem = tmp_path / "c.jsonl"
+        chem.write_text(
+            json.dumps(header)
+            + "\n"
+            + json.dumps({"type": "response", "payload": {"OBJTYP": "CHEM", "STATE": "OK"}})
+        )
+        assert find_unredacted(load_transcript(chem)) == []
+
+
+class SlowPanel(SyntheticPanel):
+    """Synthetic panel that answers every request after a delay."""
+
+    delay = 0.05
+
+    async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._writers.append(writer)
+        try:
+            while line := await reader.readline():
+                msg = orjson.loads(line)
+                self.received.append(msg)
+                await asyncio.sleep(self.delay)
+                reply = self._answer(msg)
+                reply["messageID"] = msg.get("messageID")
+                writer.write(orjson.dumps(reply) + b"\r\n")
+                await writer.drain()
+        except (ConnectionError, asyncio.CancelledError):
+            pass
+        finally:
+            if writer in self._writers:
+                self._writers.remove(writer)
+            writer.close()
+
+
+class TestRecordWindow:
+    async def test_passive_window_starts_after_the_reads(self, tmp_path):
+        panel = SlowPanel()
+        await panel.start()
+        try:
+            out = tmp_path / "cap"
+            options = CaptureOptions(
+                host="127.0.0.1", port=panel.port, duration=0.5, out_dir=out, reconnect=False
+            )
+            await run_capture(options)
+        finally:
+            await panel.stop()
+        records = load_transcript(out / "transcript.jsonl").records
+        reads = [r for r in records if r["type"] == "response" and r["phase"] == "initial"]
+        assert len(reads) > 10  # > 0.5 s of slow reads
+        finished = next(r for r in records if r.get("event") == "finished")
+        window = next(r for r in records if r.get("event") == "passive_window")
+        assert window["detail"]["seconds"] == 0.5
+        assert finished["t"] - reads[-1]["t"] >= 0.45
+
+    async def test_experimental_probes_run_when_first_connect_fails(self, tmp_path):
+        later = SyntheticPanel()
+        await later.start()
+        port = later.port
+        await later.stop()
+        out = tmp_path / "cap"
+        options = CaptureOptions(
+            host="127.0.0.1",
+            port=port,
+            duration=2.0,
+            out_dir=out,
+            issues=(105,),
+            experimental=True,
+            reconnect_delay=0.2,
+        )
+        panel = SyntheticPanel(port=port)
+
+        async def start_later() -> None:
+            await asyncio.sleep(0.5)
+            await panel.start()
+
+        task = asyncio.create_task(start_later())
+        try:
+            await run_capture(options)
+        finally:
+            await task
+            await panel.stop()
+        assert any(m.get("queryName") == "GetRemotes" for m in panel.received)
+        events = [
+            r["event"]
+            for r in load_transcript(out / "transcript.jsonl").records
+            if r["type"] == "event"
+        ]
+        assert events.index("connect_failed") < events.index("connected")
+
+
+class TestCliErrors:
+    def test_missing_transcript_is_a_clean_error(self, tmp_path: Path, capsys):
+        for command in ("replay", "checklist"):
+            assert main([command, str(tmp_path / "missing.jsonl")]) == 2
+        assert "error:" in capsys.readouterr().err
+
+    def test_unwritable_out_dir_is_a_clean_error(self, tmp_path: Path, capsys):
+        blocker = tmp_path / "file"
+        blocker.write_text("x")
+        argv = ["record", "--host", "127.0.0.1", "--duration", "0", "--out", str(blocker / "x")]
+        assert main(argv) == 2
+        assert "error:" in capsys.readouterr().err
+
+    def test_summary_tolerates_null_payloads(self, tmp_path: Path):
+        path = tmp_path / "n.jsonl"
+        header = {"type": "header", "format": "pyintellicenter-capture", "version": 1}
+        rows = [
+            {"type": "request", "probe": "p", "seq": 1, "payload": None},
+            {"type": "response", "probe": "p", "request_seq": 1, "payload": None},
+            {"type": "notification", "payload": None},
+        ]
+        path.write_text("\n".join(json.dumps(x) for x in [header, *rows]))
+        summary = summarize_transcript(load_transcript(path))
+        assert summary["probes"]["p"]["status"] == "ok"
+
+    async def test_checklist_names_the_exact_replay_output(self, panel: SyntheticPanel, tmp_path):
+        out = tmp_path / "cap"
+        await run_capture(
+            CaptureOptions(host="127.0.0.1", port=panel.port, duration=0, out_dir=out, issues=(99,))
+        )
+        assert "`Redaction check: clean`" in (out / "CHECKLIST-99.md").read_text()
