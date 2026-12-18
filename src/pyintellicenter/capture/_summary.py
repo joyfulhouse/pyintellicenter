@@ -37,7 +37,9 @@ def summarize_transcript(transcript: Transcript) -> dict[str, Any]:
             info["command"] = record.get("command")
         elif kind == "response" and isinstance(probe, str):
             info = probes.setdefault(probe, {"requests": 0})
-            info.update(status="ok", code=record.get("payload", {}).get("response"))
+            payload = record.get("payload")
+            code = payload.get("response") if isinstance(payload, dict) else None
+            info.update(status="ok", code=code)
             info["objects"] = _count(record.get("payload"))
         elif kind == "error" and isinstance(probe, str):
             info = probes.setdefault(probe, {"requests": 0})

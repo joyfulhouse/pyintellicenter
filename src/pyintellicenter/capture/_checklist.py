@@ -82,7 +82,7 @@ def render_checklists(transcript: Transcript, *, transcript_name: str) -> dict[i
             "## Before posting",
             "",
             f"- [ ] Run `python -m pyintellicenter.capture replay {transcript_name}` and "
-            "confirm it prints `redaction check: clean`.",
+            "confirm it prints `Redaction check: clean`.",
             "- [ ] Read the transcript yourself. Equipment names (SNAME) are kept unless you "
             "recorded with `--pseudonymize-names`.",
             f"- [ ] Attach `{transcript_name}` and this file to {REPO}/issues/{issue}.",

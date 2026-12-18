@@ -81,6 +81,7 @@ class _Session:
         self.conn: ICConnection | None = None
         self.lost = asyncio.Event()
         self.ever_connected = False
+        self.probes_done = False
 
     def _on_notification(self, message: dict[str, Any]) -> None:
         self.writer.write("notification", payload=message)
@@ -210,6 +211,16 @@ class _Session:
                 return
             attempts += 1
             if await self.connect(phase="reconnect"):
+                if not self.probes_done:
+                    # The first connect failed: this is the first full read.
+                    self.writer.write(
+                        "event",
+                        event="connected",
+                        detail={"transport": self.options.transport, "attempts": attempts},
+                    )
+                    await self.run_probes("initial", self.probes)
+                    self.probes_done = True
+                    return
                 self.writer.write(
                     "event",
                     event="reconnected",
@@ -301,7 +312,7 @@ async def run_capture(options: CaptureOptions) -> CaptureResult:
                 },
             )
         session = _Session(options, writer, host)
-        deadline = time.monotonic() + max(options.duration, 0)
+        window = max(options.duration, 0)
         try:
             if await session.connect(phase="initial"):
                 writer.write(
@@ -310,10 +321,15 @@ async def run_capture(options: CaptureOptions) -> CaptureResult:
                     detail={"transport": options.transport, "port": options.port},
                 )
                 await session.run_probes("initial", session.probes)
-                await session.watch(deadline)
-            elif options.reconnect and options.duration > 0:
+                session.probes_done = True
+                # The passive window starts after the initial reads.
+                writer.write("event", event="passive_window", detail={"seconds": window})
+                await session.watch(time.monotonic() + window)
+            elif options.reconnect and window > 0:
+                # Keep trying for the whole window; the reads run once connected.
+                writer.write("event", event="passive_window", detail={"seconds": window})
                 session.lost.set()
-                await session.watch(deadline)
+                await session.watch(time.monotonic() + window)
         except asyncio.CancelledError:
             interrupted = True
             raise

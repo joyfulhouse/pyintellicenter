@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -40,8 +41,31 @@ VERSION_KEYS = frozenset({"ver"})
 _IPV4 = re.compile(
     r"(?<![\d.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?![\d.])"
 )
+# Candidates only; each match is validated with ``ipaddress`` before use.
+_IPV6 = re.compile(r"(?<![0-9A-Za-z:.%])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:%[\w.-]+)?")
 _MAC = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])")
+# 12 hex digits with at least one digit and one letter, not part of a UUID.
+_BARE_MAC = re.compile(
+    r"(?<![0-9A-Fa-f-])(?=[0-9A-Fa-f]{0,11}[A-Fa-f])(?=[0-9A-Fa-f]{0,11}\d)"
+    r"[0-9A-Fa-f]{12}(?![0-9A-Fa-f-])"
+)
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def _ipv6(candidate: str) -> ipaddress.IPv6Address | None:
+    address = candidate.split("%", 1)[0]
+    if address.count(":") < 2 or "::" not in address and address.count(":") != 7:
+        return None
+    try:
+        return ipaddress.IPv6Address(address)
+    except ValueError:
+        return None
+
+
+def _mac_key(value: str) -> str:
+    digits = re.sub(r"[^0-9a-f]", "", value.lower())
+    return ":".join(digits[i : i + 2] for i in range(0, 12, 2))
+
 
 REDACTED = "<redacted>"
 
@@ -65,9 +89,31 @@ class Redactor:
     """
 
     def __init__(self, host: str | None = None, *, pseudonymize_names: bool = False) -> None:
-        self._host = host
         self._pseudonymize_names = pseudonymize_names
         self._tables: dict[str, dict[str, str]] = {}
+        self._host_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+        self._host_name: re.Pattern[str] | None = None
+        self.set_host(host)
+
+    def set_host(self, host: str | None) -> None:
+        """Set the panel address that becomes ``<host>``.
+
+        IP hosts (with or without an IPv6 ``%scope``) are matched as addresses.
+        Hostnames are replaced only when they contain a dot, on label
+        boundaries; a single-label name such as ``pool`` is left alone so that
+        equipment names are not corrupted.
+        """
+        self._host_ip = None
+        self._host_name = None
+        if not host:
+            return
+        try:
+            self._host_ip = ipaddress.ip_address(host.split("%", 1)[0])
+        except ValueError:
+            if "." in host:
+                self._host_name = re.compile(
+                    rf"(?<![\w.-]){re.escape(host)}(?![\w-])", re.IGNORECASE
+                )
 
     def _pseudonym(self, kind: str, value: str) -> str:
         table = self._tables.setdefault(kind, {})
@@ -79,17 +125,31 @@ class Redactor:
         """Pseudonymise an mDNS unit name (these often embed the MAC)."""
         return self._pseudonym("unit", name)
 
+    def _ip4(self, match: re.Match[str]) -> str:
+        address = ipaddress.IPv4Address(match.group(0))
+        if address == self._host_ip:
+            return "<host>"
+        return self._pseudonym("ip", str(address))
+
+    def _ip6(self, match: re.Match[str]) -> str:
+        address = _ipv6(match.group(0))
+        if address is None:
+            return match.group(0)
+        if address == self._host_ip:
+            return "<host>"
+        return self._pseudonym("ip6", str(address))
+
     def text(self, value: str, *, addresses: bool = True) -> str:
         """Redact network and contact identifiers inside a string."""
-        if self._host:
-            value = value.replace(self._host, "<host>")
-        value = _MAC.sub(
-            lambda m: self._pseudonym("mac", m.group(0).lower().replace("-", ":")), value
-        )
+        if self._host_name is not None:
+            value = self._host_name.sub("<host>", value)
+        value = _MAC.sub(lambda m: self._pseudonym("mac", _mac_key(m.group(0))), value)
+        value = _BARE_MAC.sub(lambda m: self._pseudonym("mac", _mac_key(m.group(0))), value)
         value = _EMAIL.sub(lambda m: self._pseudonym("email", m.group(0).lower()), value)
         if not addresses:
             return value
-        return _IPV4.sub(lambda m: self._pseudonym("ip", m.group(0)), value)
+        value = _IPV6.sub(self._ip6, value)
+        return _IPV4.sub(self._ip4, value)
 
     def redact(self, value: Any, *, _system: bool = False) -> Any:
         """Return a redacted deep copy of ``value``."""
@@ -130,33 +190,43 @@ class Redactor:
         return value
 
 
-def scan_for_leaks(value: Any, path: str = "$") -> list[str]:
+def _is_system(value: Mapping[Any, Any]) -> bool:
+    objnam = value.get("objnam")
+    objtyp = value.get("OBJTYP")
+    return (isinstance(objnam, str) and objnam in SYSTEM_OBJNAMS) or (
+        isinstance(objtyp, str) and objtyp in SYSTEM_TYPES
+    )
+
+
+def scan_for_leaks(value: Any, path: str = "$", *, _system: bool = False) -> list[str]:
     """Return human-readable findings for values that look unredacted."""
     findings: list[str] = []
     if isinstance(value, Mapping):
+        system = _system or _is_system(value)
         for key, item in value.items():
             child = f"{path}.{key}"
             folded = key.casefold() if isinstance(key, str) else None
             if folded in CREDENTIAL_KEYS:
-                if item is not None and not (
-                    isinstance(item, str) and item.startswith("<redacted")
-                ):
+                if item is not None and not (isinstance(item, str) and item.startswith("<redacted")):
                     findings.append(f"{child}: credential key {key} is not redacted")
                 continue
-            if folded in PERSONAL_KEYS and item not in (None, REDACTED):
+            personal = folded in PERSONAL_KEYS or (system and folded in SYSTEM_PERSONAL_KEYS)
+            if personal and item not in (None, REDACTED):
                 findings.append(f"{child}: personal key {key} is not redacted")
                 continue
             if folded in VERSION_KEYS and isinstance(item, str):
                 findings.extend(f for f in scan_for_leaks(item, child) if "IPv4" not in f)
                 continue
-            findings.extend(scan_for_leaks(item, child))
+            findings.extend(scan_for_leaks(item, child, _system=system and folded == "params"))
     elif isinstance(value, list):
         for index, item in enumerate(value):
-            findings.extend(scan_for_leaks(item, f"{path}[{index}]"))
+            findings.extend(scan_for_leaks(item, f"{path}[{index}]", _system=_system))
     elif isinstance(value, str):
         if _IPV4.search(value):
             findings.append(f"{path}: looks like an IPv4 address")
-        if _MAC.search(value):
+        if any(_ipv6(m.group(0)) for m in _IPV6.finditer(value)):
+            findings.append(f"{path}: looks like an IPv6 address")
+        if _MAC.search(value) or _BARE_MAC.search(value):
             findings.append(f"{path}: looks like a MAC address")
         if _EMAIL.search(value):
             findings.append(f"{path}: looks like an email address")

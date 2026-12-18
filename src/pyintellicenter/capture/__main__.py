@@ -143,6 +143,9 @@ def _cmd_record(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
     except FileExistsError as err:
         print(f"error: {err}; choose a new --out directory", file=sys.stderr)
         return 2
+    except OSError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 2
     except KeyboardInterrupt:
         path = out_dir / TRANSCRIPT_NAME
         if path.exists():
@@ -223,7 +226,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "serve":
             return _cmd_serve(args)
         return _cmd_checklist(args)
-    except TranscriptError as err:
+    except (TranscriptError, OSError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 2
 

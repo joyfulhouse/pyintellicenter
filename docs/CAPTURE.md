@@ -12,27 +12,33 @@ library, so you don't need a separate install.
 
 ## Safety
 
-- **Read-only.** The tool has no write mode. Every request passes an allowlist
-  (`pyintellicenter.capture.check_read_only`) before it is sent:
+- **Read-only.** The tool has no write mode. Every request the tool sends
+  passes an allowlist (`pyintellicenter.capture.check_read_only`) first:
   `GetParamList` and `RequestParamList` with only `condition`, `objnam` and
   `keys`; `GetQuery` for `GetConfiguration`, `GetHardwareDefinition`,
   `GetCircuitTypes`, `GetRemotes` and `GetStatusMessageFlags`; and
   `ReadHistoryMessage` with string `timeStart`/`timeEnd`. `SetParamList`,
   `SetCommand`, `CreateObject`, `DeleteObject`, `ClearParam`,
   `ReleaseParamList` and every unknown command are refused before anything is
-  written to the socket. The library's own keepalive (a `GetParamList` of
-  SYSTEM `MODE`) also runs.
+  written to the socket. The only other request on the connection is the
+  library's own keepalive, a read-only `GetParamList` of SYSTEM `MODE`.
 - **Local only.** It talks to the panel on your LAN, on TCP 6681 by default
   or WebSocket 6680 with `--transport websocket`. It never uses the cloud.
 - **Redacted before writing.** Passcodes (`PASSWRD`) become
   `<redacted:present>` or `<redacted:empty>`. The value is never written.
-  Owner contact and location fields (`PROPNAME`, `ADDRESS`, `CITY`, `STATE`,
-  `ZIP`, `EMAIL`, `PHONE`, `NAME`, `LOCX`, `LOCY`, `COUNTRY`) become
-  `<redacted>`. IPv4 addresses, MAC addresses and email addresses become
-  stable pseudonyms such as `<ip-1>`, and the panel's address becomes `<host>`.
-  The SYSTEM `SNAME` installation identifier becomes `<system-name>`.
-  Firmware `VER` strings are kept exactly as reported. Equipment names (for
-  example "Spa Light") are kept unless you pass `--pseudonymize-names`.
+  Owner contact and location fields become `<redacted>`: `PROPNAME`,
+  `ADDRESS`, `CITY`, `ZIP`, `EMAIL`, `PHONE`, `LOCX`, `LOCY` and `COUNTRY`
+  everywhere, and `STATE` and `NAME` inside SYSTEM/SYSTIM objects. A
+  chemistry `STATE` is kept. IPv4 and IPv6 addresses (including scoped
+  link-local ones), MAC addresses with or without separators, and email
+  addresses become stable pseudonyms such as `<ip-1>`, `<ip6-1>` or `<mac-1>`.
+  The panel's address becomes `<host>`, matched as an address, with or without
+  its `%scope`. A `--host` name is replaced only when it contains a dot (for
+  example `panel.local`). A single-label name like `pool` is left alone, so
+  equipment names aren't corrupted. The SYSTEM `SNAME` installation identifier
+  becomes `<system-name>`. Firmware `VER` strings are kept exactly as
+  reported. Equipment names (for example "Spa Light") are kept unless you pass
+  `--pseudonymize-names`.
 - The system snapshot asks only for operational keys. It never requests the
   contact or location fields.
 
@@ -51,8 +57,11 @@ python -m pyintellicenter.capture record --host 192.168.1.50 --issue 99 --durati
 python -m pyintellicenter.capture replay intellicenter-capture-*/transcript.jsonl
 ```
 
-`record` first sends the issue's reads, then records every notification for
-`--duration` seconds (120 by default). If the connection drops, it records the
+`record` first sends the issue's reads. Then it records every notification
+for `--duration` seconds (120 by default), counted from the end of the reads
+(see the `passive_window` event). If the panel can't be reached at the start,
+the tool keeps retrying for the whole window. Once connected, it sends every
+selected read, the experimental ones included. If the connection drops, it records the
 disconnect, keeps reconnecting, and records the outage length. After each
 reconnect it re-sends every read, so a panel restart shows up as before/after
 snapshots. Use `--no-reconnect` to stop at the first disconnect instead. Press
@@ -103,8 +112,8 @@ monotonic clock), `utc`, and `type`. The types are:
 - `error`: `kind` is `response` (with the panel's `code`), `timeout` or `connection`.
 - `notification`: a raw `NotifyList` frame.
 - `probe_skipped`: a probe that had nothing to send.
-- `event`: `connected`, `disconnected`, `reconnected` (with `outage_seconds`),
-  `connect_failed`, `discovery` or `finished`.
+- `event`: `connected`, `passive_window`, `disconnected`, `reconnected` (with
+  `outage_seconds`), `connect_failed`, `discovery` or `finished`.
 
 The header records the library version, transport, selected issues and probe ids.
 
@@ -121,8 +130,9 @@ python -m pyintellicenter.capture serve transcript.jsonl --port 6681  # fake pan
 ```
 
 `replay` exits non-zero when it finds anything that looks like a credential,
-contact field, IP, MAC or email address. It is a safety net, so read the
-transcript yourself too. `serve` answers matching reads from the recorded
+a contact field, an IPv4 or IPv6 address, a MAC or an email address. It is a
+safety net and can't recognise every personal value, for example a name typed
+into an equipment label. Read the transcript yourself too. `serve` answers matching reads from the recorded
 responses, sends the recorded notifications after the first subscription, and
 refuses writes with a `400`. Maintainers use it to run the library against a
 reporter's panel offline.
