@@ -16,7 +16,8 @@ This is static app evidence, not a local panel capture. The inspected Hermes
 asset SHA-256 is
 `ed262bd769b4ce8ba25e3faf5594f1a7d611b4db61d6b7cddd364e61be7f4526`.
 See the issue and [analysis PR #108](https://github.com/joyfulhouse/pyintellicenter/pull/108)
-for provenance and the pending full protocol reference. Searches of current
+for provenance; the full protocol reference it added is
+[PENTAIR_APP_LOCAL_PROTOCOL.md](PENTAIR_APP_LOCAL_PROTOCOL.md). Searches of current
 source, tracked fixtures, Git history, and the analysis PR found no correlated
 local history request/response or validated sample schema. No configured MCP
 resource supplied panel evidence in this sandbox. No device request was sent.

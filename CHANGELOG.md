@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Document that firmware install contracts compare raw `VER` strings without
+  IC-field parsing, with a regression test (#106). Index the access, firmware,
+  light-group action and field-receipt docs, link the merged protocol
+  reference from the history doc (#101) and describe the parsed Sync firmware
+  gate (#100).
+
 ## [0.4.0] - 2026-12-14
 
 ### Added

@@ -445,6 +445,24 @@ async def test_eligibility_and_exact_source_target_required(supported: Any) -> N
     assert not connection.requests
 
 
+async def test_contract_versions_compare_raw_ver_without_ic_field_parsing(
+    supported: Any,
+) -> None:
+    """A composite raw VER is not parsed down to match a bare contract version.
+
+    Real panels report ``IC: x , ICWEB:... y`` (#134). Unlike the Color Sync
+    gate, installation contracts must name the exact raw strings captured.
+    """
+    controller, connection = supported
+    composite = f"IC: {FIXTURE['source_version']} , ICWEB:2021-10-19 1.007"
+    connection.emit({"VER": composite})
+    assert controller.firmware_update.installed_version == composite
+    assert not controller.firmware_update.capability.install_supported
+    with pytest.raises(ICError, match="No validated"):
+        await install(controller)
+    assert not connection.requests
+
+
 async def test_queued_request_cannot_cross_reconnect(supported: Any) -> None:
     controller, old = supported
     async with controller._mutation_lifecycle():
