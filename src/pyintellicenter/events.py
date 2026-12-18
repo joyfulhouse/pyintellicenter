@@ -26,6 +26,9 @@ class EventState:
     when stale or unavailable. Properties return copies owned by the caller.
     """
 
+    # Holds dicts: explicitly unhashable instead of failing inside hash().
+    __hash__ = None  # type: ignore[assignment]
+
     active: bool | None
     reason: EventObservationReason
     _raw: dict[str, Any] = field(repr=False)

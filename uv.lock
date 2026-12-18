@@ -201,7 +201,7 @@ wheels = [
 
 [[package]]
 name = "pyintellicenter"
-version = "0.5.0b1"
+version = "0.5.0b2"
 source = { editable = "." }
 dependencies = [
     { name = "orjson" },
