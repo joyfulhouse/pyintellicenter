@@ -207,7 +207,9 @@ def scan_for_leaks(value: Any, path: str = "$", *, _system: bool = False) -> lis
             child = f"{path}.{key}"
             folded = key.casefold() if isinstance(key, str) else None
             if folded in CREDENTIAL_KEYS:
-                if item is not None and not (isinstance(item, str) and item.startswith("<redacted")):
+                if item is not None and not (
+                    isinstance(item, str) and item.startswith("<redacted")
+                ):
                     findings.append(f"{child}: credential key {key} is not redacted")
                 continue
             personal = folded in PERSONAL_KEYS or (system and folded in SYSTEM_PERSONAL_KEYS)
