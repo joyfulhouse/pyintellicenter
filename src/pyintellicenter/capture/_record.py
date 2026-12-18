@@ -115,7 +115,8 @@ class _Session:
         self.ever_connected = True
         return True
 
-    async def run_probes(self, phase: str, probes: Sequence[Probe]) -> None:
+    async def run_probes(self, phase: str, probes: Sequence[Probe]) -> bool:
+        """Send ``probes`` in order; return False if the connection was lost."""
         objects: dict[str, list[str]] = {}
         for probe in probes:
             requests = build_requests(probe, self.options, objects)
@@ -133,7 +134,7 @@ class _Session:
                     self.writer.write(
                         "error", probe=probe.id, phase=phase, command=command, kind="not_connected"
                     )
-                    return
+                    return False
                 seq = self.writer.write(
                     "request", probe=probe.id, phase=phase, command=command, payload=fields
                 )
@@ -169,7 +170,7 @@ class _Session:
                         kind="connection",
                         message=str(err),
                     )
-                    return
+                    return False
                 else:
                     self.writer.write(
                         "response",
@@ -180,6 +181,7 @@ class _Session:
                         payload=response,
                     )
                     objects.setdefault(probe.id, []).extend(_object_names(response))
+        return True
 
     async def close(self) -> None:
         if self.conn is not None:
@@ -210,27 +212,33 @@ class _Session:
             if time.monotonic() >= deadline:
                 return
             attempts += 1
+            was_connected = self.ever_connected
             if await self.connect(phase="reconnect"):
-                if not self.probes_done:
-                    # The first connect failed: this is the first full read.
+                if was_connected:
+                    self.writer.write(
+                        "event",
+                        event="reconnected",
+                        detail={
+                            "outage_seconds": round(time.monotonic() - lost_at, 3),
+                            "attempts": attempts,
+                        },
+                    )
+                else:
+                    # The first connect failed: this is the first connection.
                     self.writer.write(
                         "event",
                         event="connected",
                         detail={"transport": self.options.transport, "attempts": attempts},
                     )
-                    await self.run_probes("initial", self.probes)
-                    self.probes_done = True
-                    return
-                self.writer.write(
-                    "event",
-                    event="reconnected",
-                    detail={
-                        "outage_seconds": round(time.monotonic() - lost_at, 3),
-                        "attempts": attempts,
-                    },
-                )
-                # Re-read everything: a restart may have changed state.
-                await self.run_probes("reconnect", [p for p in self.probes if not p.experimental])
+                if not self.probes_done:
+                    # The full selected set (experimental included) has not
+                    # completed yet: no connection, or a drop during the reads.
+                    self.probes_done = await self.run_probes("initial", self.probes)
+                else:
+                    # Re-read everything: a restart may have changed state.
+                    await self.run_probes(
+                        "reconnect", [p for p in self.probes if not p.experimental]
+                    )
                 return
 
 
@@ -320,8 +328,7 @@ async def run_capture(options: CaptureOptions) -> CaptureResult:
                     event="connected",
                     detail={"transport": options.transport, "port": options.port},
                 )
-                await session.run_probes("initial", session.probes)
-                session.probes_done = True
+                session.probes_done = await session.run_probes("initial", session.probes)
                 # The passive window starts after the initial reads.
                 writer.write("event", event="passive_window", detail={"seconds": window})
                 await session.watch(time.monotonic() + window)

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0b1] - 2026-12-18
+
 ### Added
 
 - `python -m pyintellicenter.capture`, a read-only capture and replay tool for
@@ -43,6 +45,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     days and strict `HH,MM,SS` times, recognize START/STOP modes while keeping
     them raw, and keep STATUS and ACT distinct. Schedule writes remain absent
     (#99).
+
+### Fixed
+
+- Capture tool follow-ups from review (#143): IPv4-mapped IPv6 addresses
+  (`::ffff:a.b.c.d`) are now fully pseudonymised, email matching is linear
+  on long strings, and a connection drop during the initial reads re-runs
+  every selected probe, experimental ones included, on reconnect.
 
 ### Changed
 
@@ -1071,7 +1080,8 @@ First stable release of pyintellicenter.
 - `orjson` for fast JSON serialization
 - Python 3.11+ required
 
-[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.5.0b1...HEAD
+[0.5.0b1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.4.0...v0.5.0b1
 [0.4.0]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.3b1...v0.3.3
