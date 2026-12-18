@@ -112,8 +112,8 @@ is needed for this evidence report. Track remaining delivery in
 `GetStatusMessageFlags` response the caller already holds in a
 `QueryObservation`. It preserves the response code, `queryName`, `messageID`
 and `answer` verbatim, with credential keys removed. It sends nothing.
-`supported` is True only for an explicit string `"200"` with a matching
-`queryName` and a nonempty answer, and None otherwise. An error, an empty or
+`supported` is True only for an explicit string `"200"` with a matching or
+absent `queryName` and a nonempty answer, and None otherwise. An error, an empty or
 null answer, or a mismatched query is recorded raw, not reported as
 unsupported. Flags are not interpreted, defaulted or classified as critical.
 This is not a preference read API, and it adds no write. Tests use synthetic

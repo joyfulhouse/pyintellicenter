@@ -44,6 +44,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     them raw, and keep STATUS and ACT distinct. Schedule writes remain absent
     (#99).
 
+### Fixed
+
+- Capture tool follow-ups from review (#143): IPv4-mapped IPv6 addresses
+  (`::ffff:a.b.c.d`) are now fully pseudonymised, email matching is linear
+  on long strings, and a connection drop during the initial reads re-runs
+  every selected probe, experimental ones included, on reconnect.
+
 ### Changed
 
 - Add a regression test pinning every mixed Color Sync prestate, including
