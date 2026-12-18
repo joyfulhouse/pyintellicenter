@@ -57,6 +57,9 @@ class FirmwareUpdateState:
     ``verified_version`` comes only from an explicit fresh verification read.
     """
 
+    # Holds dicts: explicitly unhashable instead of failing inside hash().
+    __hash__ = None  # type: ignore[assignment]
+
     phase: FirmwareUpdatePhase
     capability: FirmwareUpdateCapability
     connected: bool

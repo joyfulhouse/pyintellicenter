@@ -109,6 +109,9 @@ class PermissionRecord:
     panel enforces anything, nor that the caller holds any authority.
     """
 
+    # Holds dicts: explicitly unhashable instead of failing inside hash().
+    __hash__ = None  # type: ignore[assignment]
+
     objnam: Any
     passcode_present: bool | None
     echoed_keys: tuple[str, ...]
@@ -173,6 +176,9 @@ class QueryObservation:
     unsupported. Answer contents (remote records, alert flags) have no
     validated schema; no defaults or flag meanings are applied.
     """
+
+    # Holds dicts: explicitly unhashable instead of failing inside hash().
+    __hash__ = None  # type: ignore[assignment]
 
     expected_query_name: str
     query_name: Any
@@ -249,6 +255,9 @@ class HistoryObservation:
     outside ``PoolModel``; never merge it into live state.
     """
 
+    # Holds dicts: explicitly unhashable instead of failing inside hash().
+    __hash__ = None  # type: ignore[assignment]
+
     message_id: str
     frame_count: int
     uncorrelated_frame_count: int
@@ -307,6 +316,9 @@ class ChemistryObservation:
     is not an IntelliBlue identification. OPSTATE has no validated wire enum
     and is never mapped to purifying, bypass or protected categories.
     """
+
+    # Holds dicts: explicitly unhashable instead of failing inside hash().
+    __hash__ = None  # type: ignore[assignment]
 
     objnam: Any
     known_subtype: bool
@@ -381,6 +393,9 @@ class ScheduleInfo:
     are independent and map only exact ON/OFF; anything else is None.
     Remaining fields are raw.
     """
+
+    # Holds dicts: explicitly unhashable instead of failing inside hash().
+    __hash__ = None  # type: ignore[assignment]
 
     objnam: str
     name: str | None
