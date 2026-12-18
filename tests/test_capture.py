@@ -917,11 +917,20 @@ class TestFollowUps:
         assert find_unredacted(load_transcript(path))
 
     def test_email_pattern_is_linear(self):
-        import time as _time
+        # Growth ratio, not a wall-clock bound: quadrupling the input should
+        # roughly quadruple the work (linear), not multiply it by 16
+        # (quadratic). Best-of-N timings cancel uniform runner slowness.
+        import timeit
 
-        start = _time.perf_counter()
-        Redactor().text("a" * 100_000)
-        assert _time.perf_counter() - start < 1.0
+        from pyintellicenter.capture._redact import _EMAIL
+
+        def cost(n: int) -> float:
+            text = "a" * n
+            return min(timeit.repeat(lambda: _EMAIL.search(text), number=3, repeat=7))
+
+        cost(1_000)  # warm up
+        ratio = cost(16_000) / cost(4_000)
+        assert ratio < 8, f"email matching grew {ratio:.1f}x for 4x input"
         assert Redactor().text("x a.b@example.com y") == "x <email-1> y"
 
     async def test_experimental_probes_retried_after_drop_during_reads(self, tmp_path):
