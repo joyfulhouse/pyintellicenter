@@ -14,6 +14,7 @@ from ..attributes import (
     TIME_ATTR,
     TIMOUT_ATTR,
 )
+from ..observations import ScheduleInfo, _pool_object_params, observe_schedule
 from ._base import _MixinBase
 
 if TYPE_CHECKING:
@@ -26,6 +27,27 @@ class _ScheduleMixin(_MixinBase):
     def get_schedules(self) -> list[PoolObject]:
         """Get all schedule objects."""
         return self._model.get_by_type(SCHED_TYPE)
+
+    def get_schedule_info(self, sched_objnam: str) -> ScheduleInfo | None:
+        """Return a detached, read-only typed view of one schedule.
+
+        Raw fields are preserved alongside strictly parsed days and clock
+        values; see :class:`~pyintellicenter.ScheduleInfo`. This is not a
+        write specification: no create/edit/delete/enable API exists (#99).
+
+        Returns:
+            ScheduleInfo, or None if the object is missing or not a SCHED
+        """
+        obj = self._model[sched_objnam]
+        if not obj or obj.objtype != SCHED_TYPE:
+            return None
+        return observe_schedule(obj.objnam, _pool_object_params(obj))
+
+    def list_schedule_info(self) -> list[ScheduleInfo]:
+        """Return read-only typed views of every schedule in the model."""
+        return [
+            observe_schedule(obj.objnam, _pool_object_params(obj)) for obj in self.get_schedules()
+        ]
 
     def is_schedule_enabled(self, sched_objnam: str) -> bool:
         """Check if a schedule is enabled (will run at its scheduled time).

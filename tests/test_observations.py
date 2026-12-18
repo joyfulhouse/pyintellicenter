@@ -207,9 +207,7 @@ class TestQueryObservation:
         assert obs.raw["description"] == "fixture error text"
 
     def test_flags_preserved_verbatim_without_defaults(self) -> None:
-        obs = observe_status_message_flags_response(
-            _load("query_responses.json")["flags_success"]
-        )
+        obs = observe_status_message_flags_response(_load("query_responses.json")["flags_success"])
         assert obs.supported is True
         assert obs.answer == {
             "FIXTURE_FLAG_A": "fixture-a",
@@ -234,9 +232,7 @@ class TestQueryObservation:
         assert obs.answer is None
 
     def test_integer_response_code_not_coerced(self) -> None:
-        obs = observe_query_response(
-            {"response": 200, "answer": [1]}, query_name="GetRemotes"
-        )
+        obs = observe_query_response({"response": 200, "answer": [1]}, query_name="GetRemotes")
         assert obs.supported is None
         assert obs.response_code == 200
         assert obs.query_name is None
@@ -449,7 +445,16 @@ class TestScheduleInfo:
 
     @pytest.mark.parametrize(
         "value",
-        ["8,00,00", "08,00", "08,60,00", "08,00,60", "aa,bb,cc", "08:00:00", " 08,00,00", "٠٨,٠٠,٠٠"],
+        [
+            "8,00,00",
+            "08,00",
+            "08,60,00",
+            "08,00,60",
+            "aa,bb,cc",
+            "08:00:00",
+            " 08,00,00",
+            "٠٨,٠٠,٠٠",
+        ],
     )
     def test_strict_time_parsing(self, value: str) -> None:
         assert observe_schedule("S", {"TIME": value}).start_time is None

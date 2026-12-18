@@ -196,6 +196,23 @@ from .light_group import (
     LightGroupCapabilityReason,
 )
 from .model import PoolModel, PoolObject
+from .observations import (
+    KNOWN_CHEMISTRY_SUBTYPES,
+    KNOWN_SCHEDULE_DAYS,
+    KNOWN_SCHEDULE_TIME_MODES,
+    ChemistryObservation,
+    HistoryObservation,
+    PermissionRecord,
+    QueryObservation,
+    ScheduleInfo,
+    observe_chemistry,
+    observe_history_frames,
+    observe_permission,
+    observe_query_response,
+    observe_remotes_response,
+    observe_schedule,
+    observe_status_message_flags_response,
+)
 from .types import (
     NotificationMessage,
     ObjectEntry,
@@ -247,6 +264,22 @@ __all__ = [
     "EventObservationReason",
     "EventState",
     "observe_fdr_event",
+    # Read-only observations (#99, #101, #102, #103, #105)
+    "KNOWN_CHEMISTRY_SUBTYPES",
+    "KNOWN_SCHEDULE_DAYS",
+    "KNOWN_SCHEDULE_TIME_MODES",
+    "ChemistryObservation",
+    "HistoryObservation",
+    "PermissionRecord",
+    "QueryObservation",
+    "ScheduleInfo",
+    "observe_chemistry",
+    "observe_history_frames",
+    "observe_permission",
+    "observe_query_response",
+    "observe_remotes_response",
+    "observe_schedule",
+    "observe_status_message_flags_response",
     # Model classes
     "PoolModel",
     "PoolObject",

@@ -115,3 +115,29 @@ library. See [HA schedule management](https://github.com/joyfulhouse/intellicent
 No package publication, dependency bump, or hardware mutation is required for
 this evidence/documentation increment. Keep #99 open until its implementation
 and device acceptance criteria are met.
+
+## Typed read-only view (2026-12)
+
+`ICModelController.get_schedule_info(objnam)` returns a detached `ScheduleInfo`,
+or None when the object is missing or not a SCHED. `list_schedule_info()`
+returns one per schedule, and `observe_schedule(objnam, params)` parses a
+supplied mapping. All three are reads of the existing model; none sends a
+command.
+
+- `days` holds the recognized MTWRFAU letters in first-seen order. Other
+  characters go to `unknown_day_chars`, and `raw_days` keeps DAY.
+- `start_time`/`stop_time` are `datetime.time` only for a strict `HH,MM,SS`
+  value within 00:00:00–23:59:59, and None otherwise. They are naive panel
+  wall-clock field values: no timezone, DST, sun-relative or overnight
+  rollover semantics are applied. `raw_start_time`/`raw_stop_time` keep
+  TIME/TIMOUT.
+- `start_mode`/`stop_mode` are raw. `*_mode_known` recognizes exactly
+  `ABSTIM`, `SRIS` and `SSET`. The STOP attribute comment spells the absolute
+  mode `ABSTIME`. That spelling is unvalidated, so it stays raw and is not
+  recognized.
+- `enabled` (STATUS) and `active` (ACT) are independent tri-states: exact
+  `ON`/`OFF` map to True/False, and anything else (missing, `DSTROY`, other)
+  is None.
+- VACFLO, VACTIM, HEATER, LOTMP, HITMP, SINGLE and DNTSTP are raw.
+
+Writes are still absent. No create, update, delete or enable method is added.
