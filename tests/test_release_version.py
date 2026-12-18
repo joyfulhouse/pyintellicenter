@@ -75,10 +75,23 @@ def test_dry_run_as_the_workflow_invokes_it(tmp_path: Path):
     assert "v9.9.9" in bad.stderr
 
 
+@pytest.mark.parametrize("tag", ["-h", "--help", "--he", "--root"])
+def test_option_like_tags_fail_as_the_workflow_passes_them(tmp_path: Path, tag: str):
+    """publish.yml passes the tag after ``--`` so it can never parse as an option."""
+    root = _project(tmp_path, "0.5.0b2")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--root", str(root), "--", tag],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+
+
 def test_publish_workflow_checks_the_tag_before_building():
     text = WORKFLOW.read_text()
     check = text.index("scripts/check_release_version.py")
     assert check < text.index("python -m build")
     # The tag reaches the shell through the environment, not inline expansion.
     assert "RELEASE_TAG: ${{ github.event.release.tag_name }}" in text
-    assert '"$RELEASE_TAG"' in text
+    assert 'check_release_version.py -- "$RELEASE_TAG"' in text

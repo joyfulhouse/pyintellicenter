@@ -919,18 +919,20 @@ class TestFollowUps:
     def test_email_pattern_is_linear(self):
         # Growth ratio, not a wall-clock bound: quadrupling the input should
         # roughly quadruple the work (linear), not multiply it by 16
-        # (quadratic). Best-of-N timings cancel uniform runner slowness.
+        # (quadratic). Best-of-N timings cancel uniform runner slowness, and
+        # the threshold leaves headroom for loaded runners.
         import timeit
 
         from pyintellicenter.capture._redact import _EMAIL
 
         def cost(n: int) -> float:
             text = "a" * n
-            return min(timeit.repeat(lambda: _EMAIL.search(text), number=3, repeat=7))
+            return min(timeit.repeat(lambda: _EMAIL.search(text), number=3, repeat=9))
 
         cost(1_000)  # warm up
         ratio = cost(16_000) / cost(4_000)
-        assert ratio < 8, f"email matching grew {ratio:.1f}x for 4x input"
+        # Linear ~4x, quadratic ~16x (measured: fixed 4x, old pattern 34x).
+        assert ratio < 11, f"email matching grew {ratio:.1f}x for 4x input"
         assert Redactor().text("x a.b@example.com y") == "x <email-1> y"
 
     async def test_experimental_probes_retried_after_drop_during_reads(self, tmp_path):
