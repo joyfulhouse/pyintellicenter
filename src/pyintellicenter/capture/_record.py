@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 
 from ..connection import ICConnection
 from ..discovery import ICUnit, discover_intellicenter_units
@@ -257,13 +257,12 @@ async def run_capture(options: CaptureOptions) -> CaptureResult:
     probes = select_probes(options.issues, experimental=options.experimental)
 
     out_dir = Path(options.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / TRANSCRIPT_NAME
+    path, stream_handle = _create_transcript(out_dir)
     redactor = Redactor(host, pseudonymize_names=options.pseudonymize_names)
     interrupted = False
     from .. import __version__
 
-    with path.open("xb") as stream:
+    with stream_handle as stream:
         writer = TranscriptWriter(stream, redactor)
         writer.header(
             {
@@ -326,12 +325,26 @@ async def run_capture(options: CaptureOptions) -> CaptureResult:
                 detail={"interrupted": interrupted, "connected": session.ever_connected},
             )
 
+    checklists = write_checklists(path, out_dir)
+    return CaptureResult(path, tuple(checklists), session.ever_connected, interrupted)
+
+
+def _create_transcript(out_dir: Path) -> tuple[Path, BinaryIO]:
+    """Create the output directory and open a new transcript exclusively."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / TRANSCRIPT_NAME
+    return path, path.open("xb")
+
+
+def write_checklists(path: Path, out_dir: Path) -> list[Path]:
+    """Write ``CHECKLIST-<issue>.md`` files for a transcript into ``out_dir``."""
     from ._checklist import render_checklists
 
     transcript = load_transcript(path)
-    checklists = []
-    for issue, text in render_checklists(transcript, transcript_name=TRANSCRIPT_NAME).items():
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for issue, text in render_checklists(transcript, transcript_name=path.name).items():
         checklist = out_dir / f"CHECKLIST-{issue}.md"
         checklist.write_text(text, encoding="utf-8")
-        checklists.append(checklist)
-    return CaptureResult(path, tuple(checklists), session.ever_connected, interrupted)
+        written.append(checklist)
+    return written

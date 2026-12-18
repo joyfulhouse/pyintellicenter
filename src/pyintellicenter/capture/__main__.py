@@ -10,7 +10,6 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ._checklist import render_checklists
 from ._probes import ISSUES, describe_probe, select_probes
 from ._record import (
     TRANSCRIPT_NAME,
@@ -18,6 +17,7 @@ from ._record import (
     CaptureSetupError,
     default_out_dir,
     run_capture,
+    write_checklists,
 )
 from ._replay import ReplayServer
 from ._summary import summarize_transcript
@@ -146,7 +146,7 @@ def _cmd_record(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
     except KeyboardInterrupt:
         path = out_dir / TRANSCRIPT_NAME
         if path.exists():
-            _write_checklists(path, out_dir)
+            write_checklists(path, out_dir)
         print(f"Interrupted; partial transcript kept in {out_dir}", file=sys.stderr)
         return 130
     print(f"Transcript: {result.transcript_path}")
@@ -157,17 +157,6 @@ def _cmd_record(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         return 1
     print(f"Next: python -m pyintellicenter.capture replay {result.transcript_path}")
     return 0
-
-
-def _write_checklists(path: Path, out_dir: Path) -> list[Path]:
-    transcript = load_transcript(path)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    written = []
-    for issue, text in render_checklists(transcript, transcript_name=path.name).items():
-        target = out_dir / f"CHECKLIST-{issue}.md"
-        target.write_text(text, encoding="utf-8")
-        written.append(target)
-    return written
 
 
 def _cmd_replay(args: argparse.Namespace) -> int:
@@ -215,7 +204,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 def _cmd_checklist(args: argparse.Namespace) -> int:
     out_dir = args.out or args.transcript.parent
-    for path in _write_checklists(args.transcript, out_dir):
+    for path in write_checklists(args.transcript, out_dir):
         print(path)
     return 0
 
