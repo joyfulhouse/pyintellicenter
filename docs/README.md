@@ -24,6 +24,10 @@ Documentation for pyintellicenter.
 | [GROUP_CONFIGURATION.md](GROUP_CONFIGURATION.md) | Read-only group planning, static request evidence, and commissioning gates |
 | [STORED_HISTORY.md](STORED_HISTORY.md) | History evidence, capture requirements, and bounded retrieval acceptance contract |
 | [INTELLIBLUE.md](INTELLIBLUE.md) | Purifier evidence gates and proposed association contract for consumers |
+| [ACCESS_CAPABILITIES.md](ACCESS_CAPABILITIES.md) | Local permission, cloud account and physical-remote boundaries, redaction and capture contract |
+| [FIRMWARE_UPDATES.md](FIRMWARE_UPDATES.md) | Typed firmware observations, the disabled install lifecycle and its device evidence matrix |
+| [LIGHT_GROUP_ACTIONS.md](LIGHT_GROUP_ACTIONS.md) | Light-group action capabilities, Color Sync lifecycle and capture diagnostics |
+| [FIELD_RECEIPTS.md](FIELD_RECEIPTS.md) | Per-field receipt age and provenance for freshness decisions |
 
 ---
 

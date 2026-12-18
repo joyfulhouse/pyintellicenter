@@ -25,7 +25,7 @@ Common cached gates apply to every action before action-specific decisions:
 
 | Reason | Meaning |
 | --- | --- |
-| `unsupported_firmware` | Missing system info or firmware other than exact `1.064` |
+| `unsupported_firmware` | Missing system info, or an IC firmware version other than exactly `1.064`. The raw `VER` is parsed first: `IC: 1.064 , ICWEB:...` and bare `1.064` pass; other shapes fail (#134) |
 | `unsupported_transport` | Transport other than local TCP or WebSocket |
 | `unsupported_parent` | Target is not a `CIRCUIT/LITSHO` parent |
 | `membership_count` | Target does not have exactly two membership rows |

@@ -445,6 +445,37 @@ async def test_eligibility_and_exact_source_target_required(supported: Any) -> N
     assert not connection.requests
 
 
+async def test_contract_versions_compare_raw_ver_without_ic_field_parsing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A composite raw VER is not parsed down to match a bare contract version.
+
+    Real panels report ``IC: x , ICWEB:... y`` (#134). Unlike the Color Sync
+    gate, installation contracts must name the exact raw strings captured.
+    Synthetic numeric versions make this sensitive to IC-field parsing.
+    """
+    contract = firmware._FirmwareSupportContract(
+        source_version="1.064",
+        target_version="1.065",
+        required_params=tuple(tuple(item) for item in FIXTURE["required_params"]),
+        evidence=FIXTURE["evidence"],
+    )
+    monkeypatch.setattr(firmware, "_VALIDATED_INSTALL_CONTRACTS", (contract,))
+    controller, connection = make_controller()
+
+    connection.emit({"VER": "1.064"})
+    assert controller.firmware_update.capability.install_supported
+    assert controller.firmware_update.capability.eligible
+
+    composite = "IC: 1.064 , ICWEB:2021-10-19 1.007"
+    connection.emit({"VER": composite})
+    assert controller.firmware_update.installed_version == composite
+    assert not controller.firmware_update.capability.install_supported
+    with pytest.raises(ICError, match="No validated"):
+        await controller.request_firmware_install("1.065")
+    assert not connection.requests
+
+
 async def test_queued_request_cannot_cross_reconnect(supported: Any) -> None:
     controller, old = supported
     async with controller._mutation_lifecycle():
