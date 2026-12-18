@@ -434,6 +434,53 @@ async def test_second_projection_mismatch_is_ordinary_pre_dispatch_error(
     assert connection.observers == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "statuses",
+    [
+        ("OFF", "ON", "ON"),
+        ("OFF", "ON", "OFF"),
+        ("OFF", "OFF", "ON"),
+        ("ON", "OFF", "OFF"),
+        ("ON", "ON", "OFF"),
+        ("ON", "OFF", "ON"),
+    ],
+)
+async def test_non_uniform_target_prestate_is_rejected_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+    statuses: tuple[str, str, str],
+) -> None:
+    """Keep mixed (parent, child, child) prestates rejected (#132).
+
+    ``(OFF, ON, ON)`` with differing child effects is the normal state when
+    GLOW children are driven individually. No Sync capture from any mixed
+    prestate exists, so it must fail as an ordinary pre-dispatch error with
+    no SetParamList sent.
+    """
+    projection = make_projection("OFF")
+    by_name = {entry["objnam"]: entry for entry in projection["objectList"]}
+    for objnam, status in zip(("GROUP", "CHILD_A", "CHILD_B"), statuses, strict=True):
+        by_name[objnam]["params"]["STATUS"] = status
+    by_name["CHILD_A"]["params"]["USE"] = "REDR"
+    by_name["CHILD_B"]["params"]["USE"] = "ROMAN"
+    controller = make_cached_controller_from_projection(projection)
+    connection = ScriptedConnection(
+        [projection, copy.deepcopy(projection), final_projection("OFF")],
+        action_frames=action_frames("OFF"),
+    )
+    controller._connection = connection  # type: ignore[assignment]
+    monkeypatch.setattr(light_group, "SUBSCRIPTION_SETTLE_SECONDS", 0)
+
+    with pytest.raises(ICError, match="uniform target prestate") as raised:
+        await controller.run_light_group_sync("GROUP")
+
+    assert not isinstance(raised.value, ICLightGroupError)
+    assert all(call.command != "SetParamList" for call in connection.calls)
+    assert connection.observers == []
+    assert controller._light_group_mutation_pending is False
+    assert controller._light_group_mutation_lease is None
+
+
 def test_light_group_error_metadata_is_read_only_and_safe() -> None:
     error = ICLightGroupError(
         "failed",

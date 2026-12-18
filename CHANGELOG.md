@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Pin every mixed Color Sync prestate, including individually driven GLOW
+  children with the parent off, as a pre-dispatch rejection (#132).
+
 ## [0.4.0] - 2026-12-14
 
 ### Added

@@ -97,7 +97,9 @@ state when children are driven individually, is **not** added. Reasons:
   it either.
 
 Every Sync gate and the phase-aware `ICLightGroupError` semantics are
-unchanged.
+unchanged. `test_non_uniform_target_prestate_is_rejected_before_dispatch`
+pins all six mixed prestates, including `(OFF, ON, ON)` with differing child
+`USE`, as an ordinary pre-dispatch error with no `SetParamList` sent.
 
 ### If using Color Sync with individually driven children
 
