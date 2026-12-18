@@ -895,3 +895,65 @@ class TestCliErrors:
             CaptureOptions(host="127.0.0.1", port=panel.port, duration=0, out_dir=out, issues=(99,))
         )
         assert "`Redaction check: clean`" in (out / "CHECKLIST-99.md").read_text()
+
+
+# --------------------------------------------------------------------------
+# Re-review follow-ups (after #143): mapped IPv6, mid-read drops, regex cost
+# --------------------------------------------------------------------------
+
+
+class TestFollowUps:
+    def test_ipv4_mapped_ipv6_fully_redacted(self):
+        r = Redactor("192.168.1.77")
+        assert r.text("peer ::ffff:192.168.1.77 and ::ffff:10.0.0.9") == "peer <host> and <ip6-1>"
+        assert "168" not in Redactor().text("::FFFF:192.168.1.77")
+
+    def test_leak_scan_flags_mapped_ipv6(self, tmp_path: Path):
+        path = tmp_path / "m.jsonl"
+        header = {"type": "header", "format": "pyintellicenter-capture", "version": 1}
+        path.write_text(
+            json.dumps(header) + "\n" + json.dumps({"type": "event", "x": "::ffff:10.1.2.3"})
+        )
+        assert find_unredacted(load_transcript(path))
+
+    def test_email_pattern_is_linear(self):
+        import time as _time
+
+        start = _time.perf_counter()
+        Redactor().text("a" * 100_000)
+        assert _time.perf_counter() - start < 1.0
+        assert Redactor().text("x a.b@example.com y") == "x <email-1> y"
+
+    async def test_experimental_probes_retried_after_drop_during_reads(self, tmp_path):
+        class DropOnFirstQuery(SyntheticPanel):
+            dropped = False
+
+            def _answer(self, msg: dict[str, Any]) -> dict[str, Any]:
+                if msg.get("command") == "GetQuery" and not DropOnFirstQuery.dropped:
+                    DropOnFirstQuery.dropped = True
+                    for writer in list(self._writers):
+                        writer.transport.abort()
+                return super()._answer(msg)
+
+        panel = DropOnFirstQuery()
+        await panel.start()
+        out = tmp_path / "cap"
+        options = CaptureOptions(
+            host="127.0.0.1",
+            port=panel.port,
+            duration=2.0,
+            out_dir=out,
+            issues=(105,),
+            experimental=True,
+            reconnect_delay=0.2,
+        )
+        try:
+            await run_capture(options)
+        finally:
+            await panel.stop()
+        remotes = [m for m in panel.received if m.get("queryName") == "GetRemotes"]
+        assert remotes, "experimental probe was never sent"
+        records = load_transcript(out / "transcript.jsonl").records
+        assert any(r.get("event") == "reconnected" for r in records)
+        summary = summarize_transcript(load_transcript(out / "transcript.jsonl"))
+        assert summary["probes"]["remotes.query"]["status"] == "error"  # synthetic 404
