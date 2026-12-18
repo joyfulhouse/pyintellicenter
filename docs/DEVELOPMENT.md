@@ -58,6 +58,6 @@ uv run python scripts/test_discovery_live.py
 3. Merge the release PR, then publish a GitHub release whose tag is exactly
    `v<version>` on the merge commit (mark betas such as `0.5.0b2` as a pre-release).
 4. Publishing the release runs `publish.yml`: it first runs
-   `scripts/check_release_version.py "$RELEASE_TAG"`, which fails the run unless the
+   `scripts/check_release_version.py -- "$RELEASE_TAG"`, which fails the run unless the
    tag is `v` + `project.version` and `__version__` agrees, then builds and publishes
    to TestPyPI and PyPI with attestations.

@@ -4,7 +4,7 @@
 publish.yml runs this before building, so a GitHub release whose tag does not
 match ``pyproject.toml`` (and ``__version__``) never reaches TestPyPI or PyPI.
 
-Usage: python scripts/check_release_version.py v0.5.0b2 [--root DIR]
+Usage: python scripts/check_release_version.py [--root DIR] -- v0.5.0b2
 """
 
 from __future__ import annotations

@@ -24,7 +24,7 @@ jobs:
       - name: Check release tag matches project version
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: python scripts/check_release_version.py "$RELEASE_TAG"
+        run: python scripts/check_release_version.py -- "$RELEASE_TAG"
 
       - name: Install build dependencies
         run: python -m pip install build==1.6.1
