@@ -183,3 +183,24 @@ These are outstanding evidence requirements, not assertions that the scenarios
 have been tested. The cloud identity/invitation contract remains a separate
 investigation. No library release or integration dependency change is required
 for this report. Integration 3.13.2 uses published pyintellicenter 0.3.4.
+
+## Typed read-only parsers (2026-12)
+
+`observe_permission(objnam, params)` turns a PERMIT parameter mapping the caller
+already holds into a `PermissionRecord`. `observe_remotes_response(response)`
+wraps a `GetRemotes` response in a `QueryObservation`. Neither function sends
+a request; they only parse data that is passed in. Synthetic fixtures
+(`tests/fixtures/observations/`) exercise them. They are not device captures,
+and they do not validate the permission or remote-inventory schema.
+
+- The passcode is never stored. `PermissionRecord` exposes only
+  `passcode_present` (True for a nonempty string, False for `""`, None when
+  missing, not a string, or a key echo). Credential keys (`PASSWRD`, `password`,
+  `passcode`, case-insensitive, at any depth) are removed from `raw` and repr.
+- `ENABLE`, `SHOMNU`, `TIMOUT` and `SUBTYP` are returned raw. Keys whose value
+  equals their own name are listed in `echoed_keys`. No role, administrator or
+  authorization boolean is derived.
+- `QueryObservation.supported` is True only for a string `"200"` response
+  with a matching or absent `queryName` and a nonempty answer. Otherwise it is
+  None, never False. Error codes are recorded raw. Answer records are returned
+  verbatim, minus credential keys.

@@ -95,3 +95,16 @@ dependencies; neither a category nor a relationship proves panel enforcement.
 No control, cleaning-time edit, purifier entity or hardware capability is enabled
 by this document. #103 remains open until the evidence and implementation pass
 its acceptance criteria.
+
+## Typed read-only observation (2026-12)
+
+`observe_chemistry(objnam, params)` and
+`ICModelController.list_chemistry_observations()` return a
+`ChemistryObservation` that preserves `OBJTYP`, `SUBTYP`, `BODY`, `PUMP`,
+`TIME` and `OPSTATE` raw. `known_subtype` is True only for CHEM objects whose
+subtype the library already models (`KNOWN_CHEMISTRY_SUBTYPES`: `ICHLOR`,
+`ICHEM`). Every other CHEM object, including one with no SUBTYP, gets
+`unrecognized_subtype=True`. That flag marks a candidate for review; it does
+not identify an IntelliBlue purifier. `OPSTATE` is never mapped to purifying,
+bypass or protected. No relationships are resolved and no command is sent.
+This is not the association API described above.

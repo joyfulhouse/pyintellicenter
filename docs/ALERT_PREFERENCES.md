@@ -105,3 +105,16 @@ contract with validated capability and readback behavior. No library version
 bump, package publication, integration dependency change or live device mutation
 is needed for this evidence report. Track remaining delivery in
 [intellicenter #188](https://github.com/joyfulhouse/intellicenter/issues/188).
+
+## Typed read-only parser (2026-12)
+
+`observe_status_message_flags_response(response)` wraps a
+`GetStatusMessageFlags` response the caller already holds in a
+`QueryObservation`. It preserves the response code, `queryName`, `messageID`
+and `answer` verbatim, with credential keys removed. It sends nothing.
+`supported` is True only for an explicit string `"200"` with a matching
+`queryName` and a nonempty answer, and None otherwise. An error, an empty or
+null answer, or a mismatched query is recorded raw, not reported as
+unsupported. Flags are not interpreted, defaulted or classified as critical.
+This is not a preference read API, and it adds no write. Tests use synthetic
+fixtures only.

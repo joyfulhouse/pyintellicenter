@@ -1,0 +1,10 @@
+{
+  "provenance": "synthetic",
+  "note": "Synthetic PERMIT objects for parser tests only. Not captured from hardware; values do not establish a role, passcode format or wire schema.",
+  "objects": [
+    {"objnam": "U0000", "params": {"OBJTYP": "PERMIT", "SUBTYP": "ADV", "ENABLE": "ON", "PASSWRD": "fixture-secret-1", "SHOMNU": "fixture-menu-a", "TIMOUT": "0"}},
+    {"objnam": "U0001", "params": {"OBJTYP": "PERMIT", "SUBTYP": "FIXTURE-UNKNOWN", "ENABLE": "fixture-unknown-enable", "PASSWRD": "", "SHOMNU": 17, "TIMOUT": null}},
+    {"objnam": "U0002", "params": {"OBJTYP": "PERMIT", "ENABLE": "ENABLE", "PASSWRD": "PASSWRD", "SHOMNU": "SHOMNU"}},
+    {"objnam": "U0003", "params": {"OBJTYP": "PERMIT", "PASSWRD": 1234}}
+  ]
+}
