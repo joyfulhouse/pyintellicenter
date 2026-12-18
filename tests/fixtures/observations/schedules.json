@@ -1,0 +1,10 @@
+{
+  "provenance": "synthetic",
+  "note": "Synthetic SCHED objects for parser tests only. Field values follow existing attribute comments; they do not validate panel schedule encodings, overnight rollover or timezone semantics.",
+  "objects": [
+    {"objnam": "SCH01", "params": {"OBJTYP": "SCHED", "SNAME": "Morning Filter", "CIRCUIT": "C0006", "DAY": "MTWRFAU", "START": "ABSTIM", "TIME": "08,00,00", "STOP": "ABSTIM", "TIMOUT": "17,30,00", "STATUS": "ON", "ACT": "OFF", "VACFLO": "OFF", "VACTIM": "OFF", "HEATER": "00000", "LOTMP": "78", "HITMP": "104", "SINGLE": "OFF", "DNTSTP": "OFF", "FIXTUREKEY": "fixture-extra"}},
+    {"objnam": "SCH02", "params": {"OBJTYP": "SCHED", "SNAME": "Overnight", "CIRCUIT": "C0001", "DAY": "AUX", "START": "SSET", "TIME": "22,00,00", "STOP": "ABSTIME", "TIMOUT": "06,00,00", "STATUS": "OFF", "ACT": "ON", "HEATER": "H0001"}},
+    {"objnam": "SCH03", "params": {"OBJTYP": "SCHED", "CIRCUIT": "00000", "DAY": "", "START": "FIXTURE-MODE", "TIME": "8:00", "STOP": null, "TIMOUT": "24,00,00", "STATUS": "DSTROY"}},
+    {"objnam": "SCH04", "params": {"OBJTYP": "SCHED", "SNAME": 42, "CIRCUIT": 6, "DAY": 7, "TIME": 800, "STATUS": null}}
+  ]
+}
