@@ -968,3 +968,209 @@ class TestFollowUps:
         assert any(r.get("event") == "reconnected" for r in records)
         summary = summarize_transcript(load_transcript(out / "transcript.jsonl"))
         assert summary["probes"]["remotes.query"]["status"] == "error"  # synthetic 404
+
+
+# --------------------------------------------------------------------------
+# 0.5.0 release review: user names, address spellings, malformed input, bursts
+# --------------------------------------------------------------------------
+
+HEADER = {"type": "header", "format": "pyintellicenter-capture", "version": 1}
+
+
+def _write_transcript(path: Path, *rows: Any, **header: Any) -> Path:
+    path.write_text("\n".join(json.dumps(x) for x in [{**HEADER, **header}, *rows]) + "\n")
+    return path
+
+
+class TestUserNames:
+    def test_permit_names_always_pseudonymised(self):
+        r = Redactor()
+        first = {"objnam": "U0001", "params": {"OBJTYP": "PERMIT", "SNAME": "Jane Example"}}
+        assert r.redact(first)["params"]["SNAME"] == "<user-1>"
+        # A later frame for the same object may omit OBJTYP.
+        later = {"objnam": "U0001", "params": {"SNAME": "Jane Example"}}
+        assert r.redact(later)["params"]["SNAME"] == "<user-1>"
+        assert r.redact({"OBJTYP": "PERMIT", "SNAME": ""})["SNAME"] == ""
+        light = {"objnam": "C0002", "params": {"OBJTYP": "CIRCUIT", "SNAME": "Spa Light"}}
+        assert r.redact(light) == light
+
+    def test_leak_scan_flags_permit_names(self, tmp_path: Path):
+        typed = {"objnam": "U0001", "params": {"OBJTYP": "PERMIT", "SNAME": "Jane Example"}}
+        untyped = {"objnam": "U0001", "params": {"SNAME": "Jane Example"}}
+        path = _write_transcript(
+            tmp_path / "p.jsonl",
+            {"type": "notification", "payload": untyped},
+            {"type": "response", "payload": typed},
+        )
+        findings = find_unredacted(load_transcript(path))
+        assert sum("user name" in f for f in findings) == 2
+        redacted = Redactor()
+        clean = _write_transcript(
+            tmp_path / "q.jsonl", {"type": "response", "payload": redacted.redact(typed)}
+        )
+        assert find_unredacted(load_transcript(clean)) == []
+
+    async def test_recorded_permit_name_never_reaches_the_file(
+        self, panel: SyntheticPanel, tmp_path: Path
+    ):
+        panel.objects["U0001"]["SNAME"] = "Jane Example"
+        out = tmp_path / "cap"
+        await run_capture(
+            CaptureOptions(
+                host="127.0.0.1", port=panel.port, duration=0, out_dir=out, issues=(105,)
+            )
+        )
+        assert b"Jane" not in _transcript_bytes(out)
+        assert b"<user-1>" in _transcript_bytes(out)
+
+
+class TestAddressSpellings:
+    @pytest.mark.parametrize("host", ["::1", "fd12:3456:789a::50", "2001:db8:1:2:3:4:5:6"])
+    def test_unscoped_ipv6_host_with_port(self, host: str):
+        text = f"Failed to connect to {host}:6681: [Errno 111] ('{host}', 6681, 0, 0)"
+        out = Redactor(host).text(text)
+        assert out == "Failed to connect to <host>:6681: [Errno 111] ('<host>', 6681, 0, 0)"
+
+    @pytest.mark.parametrize(
+        ("text", "secret"),
+        [
+            ("panel at 192.168.1.50.", "192.168"),
+            ("IP 10.0.0.7. Restart", "10.0.0.7"),
+            ("addr:fd00::1234:5", "1234"),
+            ("addr:fd00::1234:5:", "1234"),
+            ("to fd12:3456:789a::50:6681: refused", "789a"),
+            ("to 2001:db8:1:2:3:4:5:6:6681: refused", "db8"),
+            ("(fd00::1234:5)", "1234"),
+            ("http://[fd00::1234:5]:6680/", "1234"),
+            ("ip:::ffff:10.1.2.3.", "10.1"),
+        ],
+    )
+    def test_no_address_survives_redaction_or_the_scan(
+        self, text: str, secret: str, tmp_path: Path
+    ):
+        raw = _write_transcript(tmp_path / "raw.jsonl", {"type": "event", "x": text})
+        assert find_unredacted(load_transcript(raw))
+        out = Redactor().text(text)
+        assert secret not in out
+        done = _write_transcript(tmp_path / "ok.jsonl", {"type": "event", "x": out})
+        assert find_unredacted(load_transcript(done)) == []
+
+    @pytest.mark.parametrize(
+        "text", ["12:30:00", "1.2.3.4.5", "2026-12-23T07:48:43.123Z", "a:b:c", "1.064", "x::y"]
+    )
+    def test_ordinary_text_is_unchanged(self, text: str):
+        assert Redactor().text(text) == text
+
+    def test_address_search_is_linear(self):
+        import timeit
+
+        r = Redactor()
+
+        def cost(n: int) -> float:
+            texts = ("1:" * n, "f" * n, "1." * n)
+            return min(timeit.repeat(lambda: [r.text(t) for t in texts], number=1, repeat=7))
+
+        cost(200)  # warm up
+        ratio = cost(4_000) / cost(1_000)
+        assert ratio < 11, f"address matching grew {ratio:.1f}x for 4x input"
+
+    async def test_ipv6_host_connect_failure_is_redacted(self, tmp_path: Path):
+        out = tmp_path / "cap"
+        await run_capture(
+            CaptureOptions(host="::1", port=1, duration=0, out_dir=out, issues=(107,))
+        )
+        path = out / "transcript.jsonl"
+        assert b"::1" not in path.read_bytes()
+        assert find_unredacted(load_transcript(path)) == []
+
+
+class TestMalformedInput:
+    def test_guard_refuses_unhashable_query_name(self):
+        with pytest.raises(ReadOnlyViolation):
+            check_read_only("GetQuery", {"queryName": ["GetConfiguration"]})
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            {"type": "request", "payload": {}},
+            {"type": "request", "seq": [1], "payload": {}},
+            {"type": "response", "request_seq": [1]},
+            {"type": ["event"]},
+            {"type": "event", "event": ["connected"]},
+            {"type": "event", "event": "reconnected", "detail": "soon"},
+        ],
+    )
+    def test_malformed_record_is_a_clean_error(self, row: dict[str, Any], tmp_path: Path, capsys):
+        path = _write_transcript(tmp_path / "bad.jsonl", row, issues=[99])
+        with pytest.raises(TranscriptError, match="line 2"):
+            load_transcript(path)
+        assert main(["checklist", str(path)]) == 2
+        assert "error:" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("issues", [None, [[99]], "99"])
+    def test_malformed_issue_list_is_a_clean_error(self, issues: Any, tmp_path: Path):
+        path = _write_transcript(tmp_path / "bad.jsonl", issues=issues)
+        with pytest.raises(TranscriptError, match="issues"):
+            load_transcript(path)
+
+    @pytest.mark.parametrize("port", ["0", "65536", "-1", "x"])
+    def test_record_rejects_bad_port_before_creating_files(self, port: str, tmp_path: Path):
+        out = tmp_path / "cap"
+        with pytest.raises(SystemExit) as err:
+            main(["record", "--host", "127.0.0.1", f"--port={port}", "--out", str(out)])
+        assert err.value.code == 2
+        assert not out.exists()
+
+    async def test_replay_server_survives_bad_frames(self, tmp_path: Path):
+        path = _write_transcript(tmp_path / "t.jsonl", issues=[99])
+        unhandled: list[dict[str, Any]] = []
+        asyncio.get_running_loop().set_exception_handler(lambda _, ctx: unhandled.append(ctx))
+        async with ReplayServer(load_transcript(path)) as server:
+            reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+            writer.write(b'{"command":"GetQuery","queryName":["x"],"messageID":"1"}\r\n')
+            reply = orjson.loads(await asyncio.wait_for(reader.readline(), 5))
+            assert reply["response"] == "400"
+            writer.write(b"x" * 200_000 + b"\r\n")
+            with contextlib.suppress(ConnectionError):
+                assert await asyncio.wait_for(reader.read(), 5) == b""
+            writer.close()
+            _, second = await asyncio.open_connection("127.0.0.1", server.port)
+            second.close()
+        assert unhandled == []
+
+
+class TestNotificationBursts:
+    async def test_every_frame_of_a_burst_is_recorded(self, tmp_path: Path):
+        count = 300
+
+        class Bursty(SyntheticPanel):
+            def _answer(self, msg: dict[str, Any]) -> dict[str, Any]:
+                if msg.get("command") == "RequestParamList":
+                    frames = [
+                        {
+                            "command": "NotifyList",
+                            "objectList": [{"objnam": "_FDR", "params": {"EVENTID": str(n)}}],
+                        }
+                        for n in range(count)
+                    ]
+                    self._writers[-1].write(b"".join(orjson.dumps(f) + b"\r\n" for f in frames))
+                return super()._answer(msg)
+
+        panel = Bursty()
+        await panel.start()
+        out = tmp_path / "cap"
+        try:
+            await run_capture(
+                CaptureOptions(
+                    host="127.0.0.1", port=panel.port, duration=0.3, out_dir=out, issues=(107,)
+                )
+            )
+        finally:
+            await panel.stop()
+        records = load_transcript(out / "transcript.jsonl").records
+        seen = [
+            r["payload"]["objectList"][0]["params"]["EVENTID"]
+            for r in records
+            if r["type"] == "notification"
+        ]
+        assert seen == [str(n) for n in range(count)]

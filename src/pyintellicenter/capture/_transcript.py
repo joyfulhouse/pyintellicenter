@@ -11,7 +11,7 @@ from typing import IO, Any
 
 import orjson
 
-from ._redact import Redactor, scan_for_leaks
+from ._redact import Redactor, find_user_objnams, scan_for_leaks
 
 FORMAT = "pyintellicenter-capture"
 VERSION = 1
@@ -37,6 +37,29 @@ class Transcript:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _record_problem(record: Any) -> str | None:
+    """Return why ``record`` cannot be used, or None."""
+    if not isinstance(record, dict):
+        return "record must be a JSON object"
+    kind = record.get("type")
+    if not isinstance(kind, str):
+        return "type must be a string"
+    if kind == "request" and not _is_int(record.get("seq")):
+        return "a request needs an integer seq"
+    if record.get("request_seq") is not None and not _is_int(record["request_seq"]):
+        return "request_seq must be an integer"
+    if kind == "event":
+        if not isinstance(record.get("event"), str | None):
+            return "event must be a string"
+        if not isinstance(record.get("detail"), dict | None):
+            return "detail must be a JSON object"
+    return None
+
+
 def load_transcript(path: str | Path) -> Transcript:
     """Load and validate a transcript written by ``record``."""
     path = Path(path)
@@ -58,9 +81,13 @@ def load_transcript(path: str | Path) -> Transcript:
             f"{path}: transcript version {header.get('version')!r} is not supported "
             f"(this library reads version {VERSION})"
         )
+    issues = header.get("issues", [])
+    if not isinstance(issues, list) or not all(_is_int(i) for i in issues):
+        raise TranscriptError(f"{path}: header issues must be a list of integers")
     records = parsed[1:]
-    if not all(isinstance(r, dict) for r in records):
-        raise TranscriptError(f"{path}: every record must be a JSON object")
+    for number, record in enumerate(records, start=2):
+        if (problem := _record_problem(record)) is not None:
+            raise TranscriptError(f"{path}: line {number}: {problem}")
     return Transcript(header, records, hashlib.sha256(data).hexdigest(), path)
 
 
@@ -70,8 +97,11 @@ def find_unredacted(transcript: Transcript) -> list[str]:
     This is a safety net, not a guarantee: review a transcript before sharing.
     """
     findings: list[str] = []
+    user_objnams = find_user_objnams(transcript.records)
     for index, record in enumerate([transcript.header, *transcript.records]):
-        findings.extend(f"line {index + 1}: {f}" for f in scan_for_leaks(record))
+        findings.extend(
+            f"line {index + 1}: {f}" for f in scan_for_leaks(record, user_objnams=user_objnams)
+        )
     return findings
 
 

@@ -540,3 +540,13 @@ class TestChemistryController:
         assert observations["CHM01"].raw["SUBTYP"] == "ICHLOR"
         # Missing SUBTYP stays missing (not None) through the model round-trip.
         assert "SUBTYP" not in observations["CHM04"].raw
+
+
+def test_history_response_codes_do_not_alias_frames():
+    observation = observe_history_frames(
+        [{"messageID": "1", "response": {"a": [1]}}], message_id="1"
+    )
+    code = observation.response_codes[0]
+    assert isinstance(code, dict)
+    code["a"].append(9)
+    assert observation.frames[0]["response"] == {"a": [1]}

@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Capture tool privacy fixes from the 0.5.0 release review. If you made a
+  transcript with 0.5.0b1 or 0.5.0b2, run `replay` from this version on it
+  before you share it.
+  - The names of PERMIT objects (panel users) are always written as
+    `<user-N>`. They were kept as reported.
+  - IP addresses are now redacted when an IPv6 address is followed by a port
+    without brackets (as in connection errors for an IPv6 `--host`) or joined
+    to a word by a colon, and when an IPv4 address ends a sentence. Both the
+    redaction and the `replay` check missed them.
+- The capture tool records every notification of a burst. More than 100 at once
+  were merged before they were written.
+- `record --port` rejects a port outside 1-65535 before creating files.
+  Malformed transcripts are reported with their line number, and `serve` keeps
+  running after an oversized or malformed request.
+- `HistoryObservation.response_codes` no longer shares mutable values with
+  `frames`.
+
+### Changed
+
+- `docs/CAPTURE.md` now states that only the first reply frame is recorded
+  (#101), that experimental reads are not repeated after a reconnect, and that
+  `serve` answers only the requests in the transcript.
+
 ## [0.5.0b2] - 2026-12-18
 
 ### Changed

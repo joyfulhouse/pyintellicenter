@@ -83,7 +83,7 @@ class _Session:
         self.ever_connected = False
         self.probes_done = False
 
-    def _on_notification(self, message: dict[str, Any]) -> None:
+    def _on_notification(self, _sequence: int, message: dict[str, Any]) -> None:
         self.writer.write("notification", payload=message)
 
     def _on_disconnect(self, exc: Exception | None) -> None:
@@ -98,9 +98,10 @@ class _Session:
             self.options.port,
             response_timeout=self.options.request_timeout,
             transport=self.options.transport,
-            notification_batching=False,
         )
-        conn.set_notification_callback(self._on_notification)
+        # Observers run as each frame arrives. The callback queue is bounded and
+        # merges frames in a burst, which would lose evidence.
+        conn.add_notification_observer(self._on_notification)
         try:
             await conn.connect()
         except (ICError, OSError) as err:
@@ -297,7 +298,8 @@ async def run_capture(options: CaptureOptions) -> CaptureResult:
                 "probes": [p.id for p in probes],
                 "redaction": (
                     "credentials -> presence markers; contact/location fields -> <redacted>; "
-                    "IPv4/MAC/email -> stable pseudonyms; SYSTEM SNAME -> <system-name>"
+                    "IP/MAC/email -> stable pseudonyms; SYSTEM SNAME -> <system-name>; "
+                    "PERMIT SNAME -> <user-N>"
                     + ("; SNAME -> <name-N>" if options.pseudonymize_names else "")
                 ),
             }
