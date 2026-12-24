@@ -344,7 +344,7 @@ class PoolModel:
             # copy), so deep-copy here to keep caller-supplied nested values
             # isolated from model state, matching the constructor's deep copy
             # on first insertion. process_updates() calls update() directly
-            # and intentionally stays copy-free: its orjson-decoded frames
+            # and intentionally stays copy-free: its JSON-decoded frames
             # are trusted (not caller-aliased).
             pool_obj.update(copy.deepcopy(params))
         return pool_obj
@@ -522,7 +522,7 @@ class PoolModel:
             # previously-absent objnam means it was added to the model.
             # PoolObject.__init__ deep-copies params, so this entry is never
             # aliased; the existing-object update() path above intentionally
-            # stays copy-free (protocol hot path on orjson-decoded frames).
+            # stays copy-free (protocol hot path on JSON-decoded frames).
             new_obj = self.add_object(objnam, params)
             if new_obj is not None:
                 # Surface the new object's full attribute set through the normal

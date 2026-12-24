@@ -28,9 +28,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
-import orjson
 from websockets.exceptions import WebSocketException
 
+from ._json import JSONDecodeError, dumps, loads
 from .exceptions import ICConnectionError, ICResponseError, ICTimeoutError
 
 if TYPE_CHECKING:
@@ -683,13 +683,13 @@ class ICProtocol(ICRequestMixin, ICNotificationMixin, asyncio.Protocol):
         search_from = self._scan_pos
         try:
             while (idx := buffer.find(b"\r\n", search_from)) != -1:
-                line = buffer[start:idx]  # bytearray slice: orjson accepts it directly
+                line = buffer[start:idx]  # a bytearray slice
                 start = idx + 2
                 search_from = start
 
                 try:
-                    decoded: Any = orjson.loads(line)
-                except orjson.JSONDecodeError as err:
+                    decoded: Any = loads(line)
+                except JSONDecodeError as err:
                     _LOGGER.error("Invalid JSON received: %s", err)
                     continue
 
@@ -726,7 +726,7 @@ class ICProtocol(ICRequestMixin, ICNotificationMixin, asyncio.Protocol):
         self._pending_message_id = msg_id
 
         try:
-            packet = orjson.dumps(request) + b"\r\n"
+            packet = dumps(request) + b"\r\n"
             if _before_write_callback is not None:
                 _before_write_callback(
                     self._notification_observer_state.sequence,
@@ -870,9 +870,8 @@ class ICWebSocketTransport(ICRequestMixin, ICNotificationMixin):
         try:
             async for message in self._ws:
                 try:
-                    # orjson accepts str directly - no encode() copy needed
-                    decoded: Any = orjson.loads(message)
-                except orjson.JSONDecodeError as err:
+                    decoded: Any = loads(message)
+                except JSONDecodeError as err:
                     _LOGGER.error("Invalid JSON received: %s", err)
                     continue
 
@@ -954,7 +953,7 @@ class ICWebSocketTransport(ICRequestMixin, ICNotificationMixin):
 
         try:
             # Send as text with \r\n terminator (same framing as TCP)
-            packet = orjson.dumps(request).decode() + "\r\n"
+            packet = dumps(request).decode() + "\r\n"
             if _before_write_callback is not None:
                 _before_write_callback(
                     self._notification_observer_state.sequence,

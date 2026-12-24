@@ -7,8 +7,7 @@ import contextlib
 from collections import defaultdict, deque
 from typing import TYPE_CHECKING, Any
 
-import orjson
-
+from .._json import JSONDecodeError, dumps, loads
 from ._guard import ReadOnlyViolation, check_read_only
 from ._redact import Redactor
 
@@ -19,7 +18,7 @@ _PROTOCOL_FIELDS = frozenset({"command", "messageID"})
 
 
 def _key(command: str, fields: dict[str, Any]) -> bytes:
-    return orjson.dumps([command.casefold(), fields], option=orjson.OPT_SORT_KEYS)
+    return dumps([command.casefold(), fields], sort_keys=True)
 
 
 class ReplayServer:
@@ -118,18 +117,18 @@ class ReplayServer:
         try:
             while line := await reader.readline():
                 try:
-                    message = orjson.loads(line)
-                except orjson.JSONDecodeError:
+                    message = loads(line)
+                except JSONDecodeError:
                     continue
                 if not isinstance(message, dict):
                     continue
                 reply = self._answer(message)
                 if reply is not None:
                     reply["messageID"] = message.get("messageID")
-                    writer.write(orjson.dumps(reply) + b"\r\n")
+                    writer.write(dumps(reply) + b"\r\n")
                 if str(message.get("command", "")).casefold() == "requestparamlist":
                     while pending:
-                        writer.write(orjson.dumps(pending.popleft()) + b"\r\n")
+                        writer.write(dumps(pending.popleft()) + b"\r\n")
                 await writer.drain()
         except (ConnectionError, asyncio.CancelledError):
             pass

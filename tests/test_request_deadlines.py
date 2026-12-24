@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from typing import Any
 from unittest.mock import MagicMock
 
-import orjson
 import pytest
 
 from pyintellicenter import ICConnection, ICConnectionError, ICTimeoutError
@@ -242,7 +242,7 @@ class TestRequestTotalDeadline:
 
         assert protocol._pending_message_id is None
         assert protocol._response_future is None
-        packet = orjson.loads(transport.write.call_args.args[0])
+        packet = json.loads(transport.write.call_args.args[0])
         assert "total_timeout" not in packet
 
     @pytest.mark.asyncio
@@ -275,7 +275,7 @@ class TestRequestTotalDeadline:
         message = str(exc_info.value)
         assert message == "Request GetParamList timed out after 0.03s"
         assert exc_info.value.delivery_uncertain is True
-        packet = orjson.loads(transport.write.call_args.args[0])
+        packet = json.loads(transport.write.call_args.args[0])
         assert "total_timeout" not in packet
         # The transport's own window is logged at DEBUG; the single ERROR
         # line comes from send_request and names the response budget.
@@ -462,7 +462,7 @@ class TestKeepaliveRequestDeadline:
         monkeypatch.setattr(connection, "send_request", observe_probe_misses)
 
         def write(packet: bytes) -> None:
-            request: dict[str, Any] = orjson.loads(packet)
+            request: dict[str, Any] = json.loads(packet)
             if request["command"] == "GetFoo":
                 protocol._handle_response(
                     {
