@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `replay` and the capture checklists list what changed across each reconnect,
+  so a capture of a panel power cycle no longer has to be compared by hand
+  (#132). They report differences only, not their cause.
+
 ## [0.5.0] - 2026-12-23
 
 First stable release of the capture tool and the read-only observations from

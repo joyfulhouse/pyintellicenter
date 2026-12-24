@@ -20,7 +20,7 @@ from ._record import (
     write_checklists,
 )
 from ._replay import ReplayServer
-from ._summary import summarize_transcript
+from ._summary import RECONNECT_NOTE, format_reconnect_change, summarize_transcript
 from ._transcript import TranscriptError, find_unredacted, load_transcript
 
 if TYPE_CHECKING:
@@ -192,6 +192,11 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     print("Events:")
     for event in summary["events"]:
         print(f"  t={event['t']}: {event['event']} {json.dumps(event['detail'], sort_keys=True)}")
+    if summary["reconnect_changes"]:
+        print(f"Changes across reconnects. {RECONNECT_NOTE}")
+        for change in summary["reconnect_changes"]:
+            for line in format_reconnect_change(change):
+                print(f"  {line}")
     findings = find_unredacted(transcript)
     if findings:
         print(f"Redaction check: {len(findings)} possible leak(s), do not share yet:")

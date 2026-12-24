@@ -136,6 +136,13 @@ a contact field, a panel user name, an IPv4 or IPv6 address, a MAC or an email a
 safety net and can't recognise every personal value, for example a name typed
 into an equipment label. Read the transcript yourself too.
 
+If the connection dropped during the capture, `replay` and the checklists also
+list the changes across each reconnect: values that differ, fields and objects
+that are only in one of the two reads, and reads that could not be compared.
+The last read before the drop, updated with later notifications, is compared
+with the first read after it. A difference doesn't show what caused it. Clocks
+always move, and anything can change while the connection is down.
+
 `serve` listens on 127.0.0.1 unless you pass `--bind`. It answers reads that are
 identical to recorded ones, sends the recorded notifications after the first
 subscription, and refuses writes and unrecorded reads with a `400`. Use it to
