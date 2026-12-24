@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
+First stable release of the capture tool and the read-only observations from
+0.5.0b1 and 0.5.0b2, with the fixes below. Nothing was removed from the public
+API of 0.4.0. No schedule, group, alert, firmware or light action was enabled.
+
+Not tested on a real panel: the capture tool, the observation parsers and the
+fixes below. Their tests use synthetic data only.
+
 ### Fixed
 
 - Capture tool privacy fixes from the 0.5.0 release review. If you made a
@@ -1124,7 +1133,8 @@ First stable release of pyintellicenter.
 - `orjson` for fast JSON serialization
 - Python 3.11+ required
 
-[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.5.0b2...HEAD
+[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.5.0b2...v0.5.0
 [0.5.0b2]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.5.0b1...v0.5.0b2
 [0.5.0b1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.4.0...v0.5.0b1
 [0.4.0]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.3.4...v0.4.0

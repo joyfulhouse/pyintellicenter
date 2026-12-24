@@ -37,8 +37,8 @@ library, so you don't need a separate install.
   example `panel.local`). A single-label name like `pool` is left alone, so
   equipment names aren't corrupted. The SYSTEM `SNAME` installation identifier
   becomes `<system-name>`. The `SNAME` of a PERMIT object (a panel user, which
-  can be a person's name) always becomes `<user-1>` and so on. Firmware `VER` strings are kept exactly as
-  reported. Equipment names (for example "Spa Light") are kept unless you pass
+  can be a person's name) becomes `<user-1>` and so on. Firmware `VER` strings
+  are kept exactly as reported. Equipment names (for example "Spa Light") are kept unless you pass
   `--pseudonymize-names`.
 - The system snapshot asks only for operational keys. It never requests the
   contact or location fields.

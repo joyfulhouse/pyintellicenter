@@ -1091,6 +1091,9 @@ class TestAddressSpellings:
         ratio = cost(4_000) / cost(1_000)
         assert ratio < 11, f"address matching grew {ratio:.1f}x for 4x input"
 
+    def test_text_that_never_settles_is_redacted_whole(self):
+        assert Redactor().text("aabbccddeef1::9:99f9" * 100) == "<redacted>"
+
     async def test_ipv6_host_connect_failure_is_redacted(self, tmp_path: Path):
         out = tmp_path / "cap"
         await run_capture(
