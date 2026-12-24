@@ -98,13 +98,32 @@ _PROBE_ORDER = {probe.id: n for n, probe in enumerate(PROBES)}
 _Scope = tuple[str, tuple[str, ...]]
 _NO_SCOPE: _Scope = ("", ())
 
+# Probes whose answers show the same parameters in the same form.
+_PARAM_PROBES = {p.id for p in PROBES if p.command in {"GetParamList", "RequestParamList"}}
+_ABSENT: Any = object()
+
+
+@dataclass(slots=True)
+class _Seen:
+    """A value the panel had at some point between two records.
+
+    ``asked`` and ``index`` are the positions of the request and the response.
+    A notification has only one position.
+    """
+
+    asked: int
+    index: int
+    t: Any
+    value: Any
+
+
+# {objnam: {key: values}}: the last values seen, more than one if their order is unknown.
+_SeenValues = dict[str, dict[str, list[_Seen]]]
+
 
 @dataclass(slots=True)
 class _Object:
-    """An object as one read showed it. ``params`` is None if unreadable.
-
-    ``asked`` and ``index`` are the positions of the request and the response.
-    """
+    """An object as one read showed it. ``params`` is None if unreadable."""
 
     asked: int
     index: int
@@ -165,19 +184,28 @@ class _Connection:
     def __init__(self, event: dict[str, Any] | None = None) -> None:
         self.event = event
         self.probes: dict[str, _ProbeReads] = {}
-        self.notified: list[tuple[int, Any, Any]] = []
+        # Readable objects in record order, and whether a notification showed them.
+        self.seen: list[tuple[bool, str, _Object]] = []
         self._requests: dict[int, tuple[int, str, _Scope]] = {}
 
     def add(self, index: int, record: dict[str, Any]) -> None:
         kind = record.get("type")
         if kind == "notification":
-            self.notified.append((index, record.get("t"), record.get("payload")))
+            rows = _object_rows(_rows(record.get("payload")) or ())
+            merged: dict[str, dict[str, Any]] = {}
+            for objnam, params in rows:
+                if objnam is not None and params is not None:
+                    merged.setdefault(objnam, {}).update(params)
+            self.seen += [
+                (True, objnam, _Object(index, index, record.get("t"), params))
+                for objnam, params in merged.items()
+            ]
             return
         if kind not in {"request", "response", "error", "probe_skipped"}:
             return
         probe, scope = record.get("probe"), _NO_SCOPE
         request_seq = record.get("request_seq")
-        request = self._requests.get(request_seq) if request_seq is not None else None
+        request = self._requests.pop(request_seq, None) if request_seq is not None else None
         if kind == "request":
             scope = _scope(record.get("payload"))
         elif request is not None:
@@ -199,6 +227,8 @@ class _Connection:
             result = _read(request[0], index, record)
             if isinstance(result, _Read):
                 reads.answered(scope, result)
+                if probe in _PARAM_PROBES:
+                    self.seen += [(False, name, obj) for name, obj in result.objects.items()]
             else:
                 reads.failed(scope, result)
 
@@ -259,13 +289,22 @@ def _read(asked: int, index: int, record: dict[str, Any]) -> _Read | str:
     return read
 
 
+def _add_seen(values: _SeenValues, objnam: str, obj: _Object) -> None:
+    known = values.setdefault(objnam, {})
+    for key, value in (obj.params or {}).items():
+        # Anything recorded before this one was asked for is older.
+        overlapping = [seen for seen in known.get(key, ()) if seen.index >= obj.asked]
+        known[key] = [*overlapping, _Seen(obj.asked, obj.index, obj.t, value)]
+
+
 def _reconnect_changes(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Compare what the transcript showed before and after each reconnect.
 
     For every ``reconnected`` event, each probe's last successful read before
-    it is compared with the probe's first successful read after it. A value
-    that a later notification updated before the disconnect counts with the
-    notified value. Whether an object exists is judged from the reads alone.
+    it is compared with the probe's first successful read after it. If a later
+    notification, or a later read by another parameter probe, showed another
+    value before the disconnect, that value counts. Whether an object exists
+    is judged from the probe's own reads.
 
     A notification recorded between a request and its response may be older or
     newer than that response: the recorder writes notifications as they arrive
@@ -279,8 +318,8 @@ def _reconnect_changes(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     - ``probes``: ``{probe: result}`` for the probes read on both sides, with
       ``changed`` (``{objnam: {key: {"before", "before_t", "after",
       "after_t"}}}``, one side left out if the key was absent there),
-      ``unclear`` (``{objnam: [key]}``, see above), ``appeared`` and
-      ``disappeared`` objects, ``not_compared`` objects (on
+      ``unclear`` (``{objnam: {key: {"before": [{"value", "t"}], "after",
+      "after_t"}}}``, see above), ``appeared`` and ``disappeared`` objects, ``not_compared`` objects (on
       one side only, but the other side did not ask for them or could not be
       read) and ``incomplete`` (why part of a read is missing, or None);
     - ``not_compared``: ``{probe: reason}`` for the other probes.
@@ -295,7 +334,8 @@ def _reconnect_changes(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     changes: list[dict[str, Any]] = []
     before: dict[str, _View] = {}
     unread: dict[str, str] = {}  # probes without any successful read so far
-    notified: dict[str, dict[str, tuple[int, Any, Any]]] = {}
+    notified: _SeenValues = {}
+    seen_values: _SeenValues = {}  # notifications and parameter reads
     for connection in connections:
         if connection.event is not None:
             detail = connection.event.get("detail")
@@ -318,7 +358,9 @@ def _reconnect_changes(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     entry["not_compared"][probe] = f"before the outage: {reason}"
                 else:
                     after = _View(reads.first, reads.problems)
-                    entry["probes"][probe] = _compare(before[probe], after, notified)
+                    entry["probes"][probe] = _compare(
+                        before[probe], after, seen_values if probe in _PARAM_PROBES else notified
+                    )
             changes.append(entry)
         for probe, reads in connection.probes.items():
             if reads.last:
@@ -326,17 +368,14 @@ def _reconnect_changes(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 unread.pop(probe, None)
             elif probe not in before:
                 unread[probe] = next(iter(reads.problems.values()), "no answer")
-        for index, t, payload in connection.notified:
-            for objnam, params in _object_rows(_rows(payload) or ()):
-                if objnam is not None and params is not None:
-                    values = notified.setdefault(objnam, {})
-                    values.update((key, (index, t, value)) for key, value in params.items())
+        for is_notification, objnam, obj in connection.seen:
+            _add_seen(seen_values, objnam, obj)
+            if is_notification:
+                _add_seen(notified, objnam, obj)
     return changes
 
 
-def _compare(
-    before: _View, after: _View, notified: dict[str, dict[str, tuple[int, Any, Any]]]
-) -> dict[str, Any]:
+def _compare(before: _View, after: _View, seen: _SeenValues) -> dict[str, Any]:
     problems = [
         f"{when} the outage: {view.problem}"
         for when, view in (("before", before), ("after", after))
@@ -359,7 +398,7 @@ def _compare(
         elif old.params is None or new.params is None:
             result["not_compared"].append(objnam)
         else:
-            changed, unclear = _changed_params(old, new, notified.get(objnam, {}))
+            changed, unclear = _changed_params(old, new, seen.get(objnam, {}))
             if changed:
                 result["changed"][objnam] = changed
             if unclear:
@@ -368,29 +407,32 @@ def _compare(
 
 
 def _changed_params(
-    old: _Object, new: _Object, notified: dict[str, tuple[int, Any, Any]]
-) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    old: _Object, new: _Object, seen: dict[str, list[_Seen]]
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Return the changed keys, and those whose value before is unclear."""
     assert old.params is not None and new.params is not None
     changed: dict[str, dict[str, Any]] = {}
-    unclear: list[str] = []
+    unclear: dict[str, dict[str, Any]] = {}
     for key in sorted(old.params.keys() | new.params.keys()):
-        sides: dict[str, Any] = {}
-        note = notified.get(key)
-        if note is not None and note[0] > old.index:
-            sides.update(before=note[2], before_t=note[1])
-        elif (
-            note is not None
-            and note[0] > old.asked
-            and (key not in old.params or old.params[key] != note[2])
-        ):
-            unclear.append(key)
+        own = _Seen(old.asked, old.index, old.t, old.params.get(key, _ABSENT))
+        last = [value for value in seen.get(key, ()) if value.index > own.asked]
+        # Add the probe's own read, unless it is listed already or something is newer.
+        if all(value.asked <= own.index != value.index for value in last):
+            last.append(own)
+        after = {"after": new.params[key], "after_t": new.t} if key in new.params else {}
+        latest = max(last, key=lambda value: value.index)
+        if any(value.value != latest.value for value in last):
+            unclear[key] = {
+                "before": [
+                    {"t": value.t} | ({} if value.value is _ABSENT else {"value": value.value})
+                    for value in last
+                ],
+                **after,
+            }
             continue
-        elif key in old.params:
-            sides.update(before=old.params[key], before_t=old.t)
-        if key in new.params:
-            sides.update(after=new.params[key], after_t=new.t)
-        if "before" not in sides or "after" not in sides or sides["before"] != sides["after"]:
-            changed[key] = sides
+        before = {} if latest.value is _ABSENT else {"before": latest.value, "before_t": latest.t}
+        if not before or not after or before["before"] != after["after"]:
+            changed[key] = before | after
     return changed, unclear
 
 
@@ -399,18 +441,37 @@ def _name(value: str) -> str:
     return json.dumps(value)[1:-1]
 
 
-def _difference(sides: dict[str, Any]) -> str:
-    texts = {side: json.dumps(sides[side]) for side in ("before", "after") if side in sides}
-    # Long values are cut so that the first difference is visible.
-    start = max(0, len(commonprefix(list(texts.values()))) - 50) if len(texts) == 2 else 0
-    shown = {"before": "absent", "after": "absent"}
-    for side, text in texts.items():
+def _shown(values: list[tuple[Any, Any]]) -> list[str]:
+    """Return ``(value, t)`` pairs as text. Long values are cut near their first difference."""
+    texts = ["" if v is _ABSENT else json.dumps(v, sort_keys=True) for v, _ in values]
+    present = [text for text in texts if text]
+    start = max(0, len(commonprefix(present)) - 50) if len(present) > 1 else 0
+    shown = []
+    for text, (_, t) in zip(texts, values, strict=True):
+        if not text:
+            shown.append("absent")
+            continue
         if len(text) > 200:
             part = f"{'...' if start else ''}{text[start : start + 200]}"
             more = "..." if start + 200 < len(text) else ""
             text = f"{part}{more} ({len(text)} characters)"
-        shown[side] = f"{text} (t={sides[f'{side}_t']})"
-    return f"{shown['before']} -> {shown['after']}"
+        shown.append(f"{text} (t={t})")
+    return shown
+
+
+def _changed_text(sides: dict[str, Any]) -> str:
+    before, after = _shown(
+        [(sides.get(side, _ABSENT), sides.get(f"{side}_t")) for side in ("before", "after")]
+    )
+    return f"{before} -> {after}"
+
+
+def _unclear_text(sides: dict[str, Any]) -> str:
+    *before, after = _shown(
+        [(value.get("value", _ABSENT), value["t"]) for value in sides["before"]]
+        + [(sides.get("after", _ABSENT), sides.get("after_t"))]
+    )
+    return f"{' or '.join(before)}, order unknown -> {after}"
 
 
 def format_reconnect_change(
@@ -426,14 +487,14 @@ def format_reconnect_change(
         if probes is not None and probe not in probes:
             continue
         found = [
-            f"    {_name(objnam)} {_name(key)}: {_difference(sides)}"
+            f"    {_name(objnam)} {_name(key)}: {_changed_text(sides)}"
             for objnam, changed in result["changed"].items()
             for key, sides in changed.items()
         ]
         found += [
-            f"    {_name(objnam)}: value before the outage unclear, a notification arrived "
-            f"during the read: {', '.join(map(_name, keys))}"
-            for objnam, keys in result["unclear"].items()
+            f"    {_name(objnam)} {_name(key)}: {_unclear_text(sides)}"
+            for objnam, unclear in result["unclear"].items()
+            for key, sides in unclear.items()
         ]
         for label, key in (
             ("only in the read before", "disappeared"),

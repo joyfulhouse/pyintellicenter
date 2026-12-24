@@ -186,6 +186,8 @@ authorization under the #100 evidence rules:
    or the clock give a usable boot signal. The capture tool can record it
    (`record --issue 132 --issue 102 --duration 1800`, without mDNS; #102 adds
    the `STATUS` objects), and `replay` lists what changed across the reconnect.
+   The tool reads the alerts once per connection and then follows only those it
+   found, so an alert raised later may be missing. Its absence proves nothing.
 4. **Mixed prestate (only if consumers need resync while lights are on).**
    Sync from `(OFF, ON, ON)` with identical child `USE`, using the full
    same-connection capture contract in [LIGHT_GROUP_ACTIONS.md](LIGHT_GROUP_ACTIONS.md).

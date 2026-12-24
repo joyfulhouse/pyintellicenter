@@ -139,11 +139,11 @@ into an equipment label. Read the transcript yourself too.
 If the connection dropped during the capture, `replay` and the checklists also
 list the changes across each reconnect: values that differ, fields and objects
 that are only in one of the two reads, and reads that could not be compared.
-The last read before the drop, updated with later notifications, is compared
+The last value seen before the drop, in a read or a notification, is compared
 with the first read after it. A difference doesn't show what caused it. Clocks
 always move, and anything can change while the connection is down. If a
 notification arrived while a read was waiting for its answer and the two
-disagree, the order is unknown and the field is listed as unclear. Redacted
+disagree, both values are listed with "order unknown". Redacted
 values such as passcodes look the same before and after, even if they changed.
 
 The checklists can therefore repeat values from the transcript, and the

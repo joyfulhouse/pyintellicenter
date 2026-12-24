@@ -1452,9 +1452,15 @@ class TestReconnectChanges:
         (change,) = t.changes(tmp_path)
         result = change["probes"]["clock.snapshot"]
         assert _values(result) == {"C": {"HOUR": ("7", "8")}}
-        assert result["unclear"] == {"C": ["DAY", "MIN"]}
+        assert set(result["unclear"]["C"]) == {"DAY", "MIN"}
+        assert result["unclear"]["C"]["MIN"] == {
+            "before": [{"value": "2", "t": 2}, {"value": "1", "t": 3}],
+            "after": after,
+            "after_t": 7,
+        }
         shown = capsys.readouterr().out
-        assert "a notification arrived during the read: DAY, MIN" in shown
+        assert f'C MIN: "2" (t=2) or "1" (t=3), order unknown -> "{after}" (t=7)' in shown
+        assert 'C DAY: "MON" (t=2) or absent, order unknown -> "TUE" (t=7)' in shown
         assert "No difference" not in shown
 
     def test_later_notification_settles_an_unclear_value(self, tmp_path: Path):
@@ -1469,6 +1475,48 @@ class TestReconnectChanges:
         (change,) = t.changes(tmp_path)
         result = change["probes"]["clock.snapshot"]
         assert (result["changed"], result["unclear"]) == ({}, {})
+
+    def test_later_read_by_another_probe_counts(self, tmp_path: Path):
+        """READY changed between the two reads, so not across the reconnect."""
+        t = _Rows()
+        t.read("system.snapshot", {"S": {"READY": "OFF"}})
+        t.read("system.subscribe", {"S": {"READY": "ON"}}, ("S",))
+        t.reconnect()
+        t.read("system.snapshot", {"S": {"READY": "ON"}})
+        t.read("system.subscribe", {"S": {"READY": "OFF"}}, ("S",))
+        (change,) = t.changes(tmp_path)
+        assert change["probes"]["system.snapshot"]["changed"] == {}
+        # Its own first read after the outage still differs.
+        assert _values(change["probes"]["system.subscribe"]) == {"S": {"READY": ("ON", "OFF")}}
+
+    def test_unclear_value_applies_to_every_probe_that_shows_it(self, tmp_path: Path):
+        t = _Rows()
+        t.read("system.snapshot", {"S": {"READY": "A"}})
+        seq = t.request("system.subscribe", "S")
+        t.notify("S", READY="B")
+        row = {"objnam": "S", "params": {"READY": "C"}}
+        t.respond("system.subscribe", seq, {"response": "200", "objectList": [row]})
+        t.reconnect()
+        t.read("system.snapshot", {"S": {"READY": "C"}})
+        t.read("system.subscribe", {"S": {"READY": "C"}}, ("S",))
+        (change,) = t.changes(tmp_path)
+        for probe in ("system.snapshot", "system.subscribe"):
+            result = change["probes"][probe]
+            assert result["changed"] == {}
+            values = [v["value"] for v in result["unclear"]["S"]["READY"]["before"]]
+            assert sorted(set(values)) == ["B", "C"]
+
+    def test_queries_are_not_mixed_with_parameter_reads(self, tmp_path: Path):
+        """A GetQuery answer may write the same value in another form."""
+        t = _Rows()
+        t.read("hardware.query", {"P": {"VER": "1"}})
+        t.read("panels.snapshot", {"P": {"VER": "v1"}})
+        t.reconnect()
+        t.read("hardware.query", {"P": {"VER": "1"}})
+        t.read("panels.snapshot", {"P": {"VER": "v1"}})
+        (change,) = t.changes(tmp_path)
+        assert all(not r["changed"] and not r["unclear"] for r in change["probes"].values())
+        assert set(change["probes"]) == {"hardware.query", "panels.snapshot"}
 
     def test_long_values_show_where_they_differ(self, tmp_path: Path, capsys):
         t = _Rows()
