@@ -41,10 +41,9 @@ USER_TYPE = "PERMIT"
 #: Version strings are kept verbatim (no IPv4 substitution), see #106.
 VERSION_KEYS = frozenset({"ver"})
 
-_IPV4 = re.compile(
-    r"(?<!\d)(?<!\d\.)(?:25[0-5]|2[0-4]\d|1?\d?\d)"
-    r"(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?!\d|\.\d)"
-)
+_QUAD = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}"
+_IPV4 = re.compile(rf"(?<!\d)(?<!\d\.){_QUAD}(?!\d|\.\d)")
+_IPV4_ANYWHERE = re.compile(_QUAD)
 # A run of address characters. ``_find_ipv6`` looks for addresses inside it,
 # because text such as ``addr:fd00::1:6681:`` joins them to other words.
 _IPV6_RUN = re.compile(r"[0-9A-Fa-f:.]{2,}")
@@ -72,23 +71,33 @@ def _ipv6(address: str) -> ipaddress.IPv6Address | None:
 def _find_ipv6(value: str) -> Iterator[tuple[int, int, ipaddress.IPv6Address]]:
     """Yield ``(start, end, address)`` for the IPv6 addresses inside ``value``.
 
-    The longest valid address wins at each start, so a trailing ``:port:`` is
-    left over or absorbed but never hides the address. Work per character is
-    bounded by the maximum address length.
+    The longest valid address wins at each start, so a trailing ``:port:`` or
+    glued word is left over or absorbed but never hides the address. An address never starts
+    or ends inside an IPv4 address, which would hide the rest of it from
+    ``_IPV4``. Work per character is bounded by the maximum address length.
     """
+    inside_ipv4 = {
+        position
+        for match in _IPV4_ANYWHERE.finditer(value)
+        for position in range(match.start() + 1, match.end())
+    }
     for run in _IPV6_RUN.finditer(value):
         text = run.group(0)
         if text.count(":") < 2:
             continue
         offset = run.start()
-        after_word = offset > 0 and (value[offset - 1].isalnum() or value[offset - 1] == "%")
-        start = 0
+        previous = value[offset - 1] if offset else ""
+        after_word = previous == "%" or (previous.isascii() and previous.isalnum())
+        start = previous_end = 0
         while start < len(text):
-            boundary = not after_word if start == 0 else text[start - 1] in ":."
+            if start == 0:
+                boundary = not after_word
+            else:
+                boundary = start == previous_end or text[start - 1] in ":."
             found = None
-            if boundary:
+            if boundary and offset + start not in inside_ipv4:
                 for end in range(min(len(text), start + _IPV6_MAX_LENGTH), start + 1, -1):
-                    if end < len(text) and text[end] not in ":.":
+                    if offset + end in inside_ipv4:
                         continue
                     if (address := _ipv6(text[start:end])) is not None:
                         found = (end, address)
@@ -101,7 +110,7 @@ def _find_ipv6(value: str) -> Iterator[tuple[int, int, ipaddress.IPv6Address]]:
             if end == len(text) and (scope := _IPV6_SCOPE.match(value, stop)):
                 stop = scope.end()
             yield offset + start, stop, address
-            start = end
+            start = previous_end = end
 
 
 def _mac_key(value: str) -> str:
@@ -180,7 +189,10 @@ class Redactor:
         return self._pseudonym("unit", name)
 
     def _ip4(self, match: re.Match[str]) -> str:
-        address = ipaddress.IPv4Address(match.group(0))
+        try:
+            address = ipaddress.IPv4Address(match.group(0))
+        except ValueError:  # for example leading zeros: 01.02.03.04
+            return self._pseudonym("ip", match.group(0))
         if address == self._host_ip:
             return "<host>"
         return self._pseudonym("ip", str(address))
@@ -193,26 +205,40 @@ class Redactor:
         return self._pseudonym("ip6", str(address))
 
     def text(self, value: str, *, addresses: bool = True) -> str:
-        """Redact network and contact identifiers inside a string."""
+        """Redact network and contact identifiers inside a string.
+
+        Repeats until nothing changes, because replacing one identifier can
+        expose another that was joined to it. The result therefore always
+        passes the same patterns in :func:`scan_for_leaks`.
+        """
+        while (redacted := self._text(value, addresses=addresses)) != value:
+            value = redacted
+        return value
+
+    def _text(self, value: str, *, addresses: bool) -> str:
         if self._host_name is not None:
             value = self._host_name.sub("<host>", value)
+        if addresses:
+            # Before MACs: six groups of a full IPv6 address can look like one.
+            parts: list[str] = []
+            position = 0
+            for start, end, address in _find_ipv6(value):
+                parts += (value[position:start], self._ip6(address))
+                position = end
+            value = "".join((*parts, value[position:]))
         value = _MAC.sub(lambda m: self._pseudonym("mac", _mac_key(m.group(0))), value)
         value = _BARE_MAC.sub(lambda m: self._pseudonym("mac", _mac_key(m.group(0))), value)
         value = _EMAIL.sub(lambda m: self._pseudonym("email", m.group(0).lower()), value)
-        if not addresses:
-            return value
-        parts: list[str] = []
-        position = 0
-        for start, end, address in _find_ipv6(value):
-            parts += (value[position:start], self._ip6(address))
-            position = end
-        value = "".join((*parts, value[position:]))
-        return _IPV4.sub(self._ip4, value)
+        return _IPV4.sub(self._ip4, value) if addresses else value
 
-    def redact(self, value: Any, *, _system: bool = False, _user: bool = False) -> Any:
+    def redact(self, value: Any) -> Any:
         """Return a redacted deep copy of ``value``."""
+        # First, so that an entry without OBJTYP is recognised wherever it is.
+        self._user_objnams |= find_user_objnams(value)
+        return self._redact(value)
+
+    def _redact(self, value: Any, *, _system: bool = False, _user: bool = False) -> Any:
         if isinstance(value, Mapping):
-            self._user_objnams.update(_user_objnams(value))
             user = _user or _is_user(value, self._user_objnams)
             objnam = value.get("objnam")
             objtyp = value.get("OBJTYP")
@@ -242,12 +268,12 @@ class Redactor:
                     out[key] = self.text(item, addresses=False)
                 else:
                     nested = folded == "params"
-                    out[key] = self.redact(item, _system=system and nested, _user=user and nested)
+                    out[key] = self._redact(item, _system=system and nested, _user=user and nested)
             return out
         if isinstance(value, list):
-            return [self.redact(item, _system=_system, _user=_user) for item in value]
+            return [self._redact(item, _system=_system, _user=_user) for item in value]
         if isinstance(value, tuple):
-            return [self.redact(item, _system=_system, _user=_user) for item in value]
+            return [self._redact(item, _system=_system, _user=_user) for item in value]
         if isinstance(value, str):
             return self.text(value)
         return value
@@ -281,7 +307,7 @@ def find_user_objnams(value: Any) -> set[str]:
     if isinstance(value, Mapping):
         found = _user_objnams(value)
         return found.union(*(find_user_objnams(item) for item in value.values()))
-    if isinstance(value, list):
+    if isinstance(value, list | tuple):
         return set().union(*(find_user_objnams(item) for item in value))
     return set()
 
@@ -323,7 +349,7 @@ def scan_for_leaks(
                 and folded == "sname"
                 and isinstance(item, str)
                 and item
-                and not item.startswith("<user-")
+                and not item.startswith(("<user-", "<name-"))
             ):
                 findings.append(f"{child}: user name is not redacted")
                 continue

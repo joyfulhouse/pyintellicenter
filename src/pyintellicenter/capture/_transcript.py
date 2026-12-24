@@ -52,6 +52,8 @@ def _record_problem(record: Any) -> str | None:
         return "a request needs an integer seq"
     if record.get("request_seq") is not None and not _is_int(record["request_seq"]):
         return "request_seq must be an integer"
+    if kind in {"response", "notification"} and not isinstance(record.get("payload"), dict | None):
+        return "payload must be a JSON object"
     if kind == "event":
         if not isinstance(record.get("event"), str | None):
             return "event must be a string"
@@ -64,14 +66,17 @@ def load_transcript(path: str | Path) -> Transcript:
     """Load and validate a transcript written by ``record``."""
     path = Path(path)
     data = path.read_bytes()
-    lines = [line for line in data.splitlines() if line.strip()]
-    if not lines:
+    parsed: list[tuple[int, Any]] = []
+    for number, line in enumerate(data.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            parsed.append((number, orjson.loads(line)))
+        except orjson.JSONDecodeError as err:
+            raise TranscriptError(f"{path}: line {number}: invalid JSON: {err.msg}") from err
+    if not parsed:
         raise TranscriptError(f"{path}: empty transcript")
-    try:
-        parsed = [orjson.loads(line) for line in lines]
-    except orjson.JSONDecodeError as err:
-        raise TranscriptError(f"{path}: invalid JSON line: {err}") from err
-    header = parsed[0]
+    header = parsed[0][1]
     if not isinstance(header, dict) or header.get("type") != "header":
         raise TranscriptError(f"{path}: first line is not a transcript header")
     if header.get("format") != FORMAT:
@@ -84,10 +89,11 @@ def load_transcript(path: str | Path) -> Transcript:
     issues = header.get("issues", [])
     if not isinstance(issues, list) or not all(_is_int(i) for i in issues):
         raise TranscriptError(f"{path}: header issues must be a list of integers")
-    records = parsed[1:]
-    for number, record in enumerate(records, start=2):
+    records = []
+    for number, record in parsed[1:]:
         if (problem := _record_problem(record)) is not None:
             raise TranscriptError(f"{path}: line {number}: {problem}")
+        records.append(record)
     return Transcript(header, records, hashlib.sha256(data).hexdigest(), path)
 
 

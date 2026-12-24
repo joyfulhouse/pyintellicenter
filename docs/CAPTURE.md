@@ -132,7 +132,7 @@ python -m pyintellicenter.capture serve transcript.jsonl --port 6681  # fake pan
 ```
 
 `replay` exits non-zero when it finds anything that looks like a credential,
-a contact field, an IPv4 or IPv6 address, a MAC or an email address. It is a
+a contact field, a panel user name, an IPv4 or IPv6 address, a MAC or an email address. It is a
 safety net and can't recognise every personal value, for example a name typed
 into an equipment label. Read the transcript yourself too.
 

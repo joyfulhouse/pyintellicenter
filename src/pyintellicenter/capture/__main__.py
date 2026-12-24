@@ -36,6 +36,10 @@ def _port(value: str) -> int:
     return port
 
 
+def _listen_port(value: str) -> int:
+    return 0 if value == "0" else _port(value)  # 0: any free port
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m pyintellicenter.capture",
@@ -98,7 +102,7 @@ def _parser() -> argparse.ArgumentParser:
 
     serve = sub.add_parser("serve", help="Serve a transcript as an offline fake panel")
     serve.add_argument("transcript", type=Path)
-    serve.add_argument("--port", type=int, default=6681)
+    serve.add_argument("--port", type=_listen_port, default=6681)
     serve.add_argument("--bind", default="127.0.0.1", help="Default 127.0.0.1 (this machine only)")
 
     checklist = sub.add_parser("checklist", help="(Re)write the per-issue checklists")

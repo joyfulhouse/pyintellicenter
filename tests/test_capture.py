@@ -991,6 +991,9 @@ class TestUserNames:
         later = {"objnam": "U0001", "params": {"SNAME": "Jane Example"}}
         assert r.redact(later)["params"]["SNAME"] == "<user-1>"
         assert r.redact({"OBJTYP": "PERMIT", "SNAME": ""})["SNAME"] == ""
+        rows = [{"objnam": "U0009", "params": {"SNAME": "Sam Example"}}]
+        rows.append({"objnam": "U0009", "params": {"OBJTYP": "PERMIT"}})
+        assert Redactor().redact(rows)[0]["params"]["SNAME"] == "<user-1>"
         light = {"objnam": "C0002", "params": {"OBJTYP": "CIRCUIT", "SNAME": "Spa Light"}}
         assert r.redact(light) == light
 
@@ -1009,6 +1012,10 @@ class TestUserNames:
             tmp_path / "q.jsonl", {"type": "response", "payload": redacted.redact(typed)}
         )
         assert find_unredacted(load_transcript(clean)) == []
+        # 0.5.0b1 and b2 wrote <name-N> with --pseudonymize-names.
+        typed["params"]["SNAME"] = "<name-1>"
+        older = _write_transcript(tmp_path / "o.jsonl", {"type": "response", "payload": typed})
+        assert find_unredacted(load_transcript(older)) == []
 
     async def test_recorded_permit_name_never_reaches_the_file(
         self, panel: SyntheticPanel, tmp_path: Path
@@ -1043,6 +1050,16 @@ class TestAddressSpellings:
             ("(fd00::1234:5)", "1234"),
             ("http://[fd00::1234:5]:6680/", "1234"),
             ("ip:::ffff:10.1.2.3.", "10.1"),
+            ("192.168.1.50::1", "192.168"),
+            ("192.168.1.50:6681::", "192.168"),
+            ("10.0.0.5:6681:fd00::1", "10.0.0"),
+            ("2001:db8:1:2:3:4:5:10.0.0.7", "0.0.7"),
+            ("\u00e92001:db8:1:2:3:4:5:a6b6", "db8"),
+            ("\u5740fd12:a1b1::a5b5:a6b6", "fd12"),
+            ("2001:db8:11:22:33:44:55:66", "db8"),
+            ("Filter 12.05.20.01", "12.05"),
+            ("2001:db8:1:2:3:4:5:a6b6at once", "db8"),
+            ("fd12:a1b1::a5b5:a6b612:30:00", "a5b5"),
         ],
     )
     def test_no_address_survives_redaction_or_the_scan(
@@ -1067,7 +1084,7 @@ class TestAddressSpellings:
         r = Redactor()
 
         def cost(n: int) -> float:
-            texts = ("1:" * n, "f" * n, "1." * n)
+            texts = ("1:" * n, "f" * n, "1." * n, "fd12::a5b5" * (n // 5))
             return min(timeit.repeat(lambda: [r.text(t) for t in texts], number=1, repeat=7))
 
         cost(200)  # warm up
@@ -1095,6 +1112,7 @@ class TestMalformedInput:
             {"type": "request", "payload": {}},
             {"type": "request", "seq": [1], "payload": {}},
             {"type": "response", "request_seq": [1]},
+            {"type": "response", "request_seq": 1, "payload": [1]},
             {"type": ["event"]},
             {"type": "event", "event": ["connected"]},
             {"type": "event", "event": "reconnected", "detail": "soon"},
@@ -1106,6 +1124,19 @@ class TestMalformedInput:
             load_transcript(path)
         assert main(["checklist", str(path)]) == 2
         assert "error:" in capsys.readouterr().err
+
+    def test_invalid_json_names_the_real_line(self, tmp_path: Path):
+        path = _write_transcript(tmp_path / "bad.jsonl")
+        path.write_text(path.read_text() + "\n{oops\n")
+        with pytest.raises(TranscriptError, match="line 3: invalid JSON"):
+            load_transcript(path)
+
+    @pytest.mark.parametrize("port", ["70000", "-1"])
+    def test_serve_rejects_bad_port(self, port: str, tmp_path: Path):
+        path = _write_transcript(tmp_path / "t.jsonl", issues=[99])
+        with pytest.raises(SystemExit) as err:
+            main(["serve", str(path), f"--port={port}"])
+        assert err.value.code == 2
 
     @pytest.mark.parametrize("issues", [None, [[99]], "99"])
     def test_malformed_issue_list_is_a_clean_error(self, issues: Any, tmp_path: Path):
