@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-24
+
+Removes the `orjson` dependency. The public API is unchanged and callers need no
+changes. Not tested on a real panel.
+
 ### Security
 
 - Replace `orjson` with Python's built-in `json`. Every `orjson` release that
@@ -19,7 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `None`, dicts, lists and tuples). `orjson` also converted datetimes, UUIDs,
   dataclasses and plain enums, which now raise `TypeError`, as do `NaN` and
   infinity, which it sent as `null`. Dict keys that are numbers become strings
-  and integers beyond 64 bits are sent, instead of raising. Nothing in this library sent such values.
+  and integers beyond 64 bits are sent, instead of raising. Nothing in this
+  library sent such values.
+- JSON is slower than with `orjson`: about 58 µs instead of 22 µs to read a
+  10 KB frame, and 0.7 ms instead of 0.3 ms for a 130 KB one.
 
 ## [0.5.0] - 2026-12-23
 
@@ -1147,7 +1155,8 @@ First stable release of pyintellicenter.
 - `orjson` for fast JSON serialization
 - Python 3.11+ required
 
-[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.5.0b2...v0.5.0
 [0.5.0b2]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.5.0b1...v0.5.0b2
 [0.5.0b1]: https://github.com/joyfulhouse/pyintellicenter/compare/v0.4.0...v0.5.0b1
