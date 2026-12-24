@@ -26,6 +26,8 @@ INVALID = {
     "UTF-16": '{"a":1}'.encode("utf-16-le"),
     "control character": b'{"a":"\x01"}',
     "very deep nesting": b"[" * 100_000 + b"]" * 100_000,
+    "1025 nested arrays": b"[" * 1025 + b"]" * 1025,
+    "1025 nested objects": b'{"a":' * 1025 + b"1" + b"}" * 1025,
     "trailing data": b"{} x",
     "truncated": b'{"a":',
     "empty": b"",
@@ -71,6 +73,14 @@ def test_integers_beyond_64_bits_become_floats(text: str, kind: type):
     value = loads(text)
     assert type(value) is kind
     assert value == kind(text)
+
+
+def test_nesting_limit_is_the_same_on_every_platform():
+    assert loads(b"[" * 1024 + b"]" * 1024)
+    assert loads(b'{"a":' * 1024 + b"1" + b"}" * 1024)
+    # Many shallow containers are fine, and so are brackets inside strings.
+    assert len(loads(b"[" + b"[{}]," * 2000 + b"[]]")) == 2001
+    assert loads(b'["' + b"[{" * 2000 + b'"]') == ["[{" * 2000]
 
 
 def test_dumps_is_compact_utf8():

@@ -17,6 +17,7 @@ __all__ = ["JSONDecodeError", "dumps", "loads"]
 
 _MIN_INT = -(2**63)
 _MAX_INT = 2**64 - 1
+_MAX_DEPTH = 1024
 
 
 def _reject_constant(name: str) -> NoReturn:
@@ -39,6 +40,23 @@ def _parse_int(text: str) -> int | float:
     return _parse_float(text)
 
 
+def _check_depth(text: str, value: Any) -> None:
+    """Reject deep nesting; how deep ``json`` itself goes depends on the platform."""
+    if text.count("[") + text.count("{") <= _MAX_DEPTH:
+        return
+    level = [value]
+    for _ in range(_MAX_DEPTH):
+        level = [
+            child
+            for parent in level
+            for child in (parent.values() if type(parent) is dict else parent)
+            if type(child) is dict or type(child) is list
+        ]
+        if not level:
+            return
+    raise ValueError("nesting too deep")
+
+
 _decode = json.JSONDecoder(
     parse_constant=_reject_constant, parse_float=_parse_float, parse_int=_parse_int
 ).decode
@@ -53,6 +71,8 @@ def loads(data: str | bytes | bytearray) -> Any:
     try:
         text = data if isinstance(data, str) else data.decode("utf-8")
         value = _decode(text)
+        if type(value) is dict or type(value) is list:
+            _check_depth(text, value)
         if "\\ud" in text or "\\uD" in text:
             # An escaped surrogate without its pair cannot be encoded again.
             _encode(value).encode("utf-8")
