@@ -11,7 +11,6 @@ import contextlib
 import json
 from typing import TYPE_CHECKING, Any
 
-import orjson
 import pytest
 
 from pyintellicenter.capture import (
@@ -112,18 +111,18 @@ class SyntheticPanel:
     async def notify(self, objnam: str, **params: Any) -> None:
         frame = {"command": "NotifyList", "objectList": [{"objnam": objnam, "params": params}]}
         for writer in list(self._writers):
-            writer.write(orjson.dumps(frame) + b"\r\n")
+            writer.write(json.dumps(frame).encode() + b"\r\n")
             await writer.drain()
 
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._writers.append(writer)
         try:
             while line := await reader.readline():
-                msg = orjson.loads(line)
+                msg = json.loads(line)
                 self.received.append(msg)
                 reply = self._answer(msg)
                 reply["messageID"] = msg.get("messageID")
-                writer.write(orjson.dumps(reply) + b"\r\n")
+                writer.write(json.dumps(reply).encode() + b"\r\n")
                 await writer.drain()
         except (ConnectionError, asyncio.CancelledError):
             pass
@@ -591,17 +590,17 @@ class TestReplay:
             # Writes are refused by the replay server, never "applied".
             reader, writer = await asyncio.open_connection(replay.host, replay.port)
             writer.write(
-                orjson.dumps(
+                json.dumps(
                     {
                         "command": "SetParamList",
                         "messageID": "w1",
                         "objectList": [{"objnam": "C0002", "params": {"STATUS": "ON"}}],
                     }
-                )
+                ).encode()
                 + b"\r\n"
             )
             await writer.drain()
-            reply = orjson.loads(await asyncio.wait_for(reader.readline(), 2))
+            reply = json.loads(await asyncio.wait_for(reader.readline(), 2))
             writer.close()
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
@@ -793,12 +792,12 @@ class SlowPanel(SyntheticPanel):
         self._writers.append(writer)
         try:
             while line := await reader.readline():
-                msg = orjson.loads(line)
+                msg = json.loads(line)
                 self.received.append(msg)
                 await asyncio.sleep(self.delay)
                 reply = self._answer(msg)
                 reply["messageID"] = msg.get("messageID")
-                writer.write(orjson.dumps(reply) + b"\r\n")
+                writer.write(json.dumps(reply).encode() + b"\r\n")
                 await writer.drain()
         except (ConnectionError, asyncio.CancelledError):
             pass
@@ -1162,7 +1161,7 @@ class TestMalformedInput:
         async with ReplayServer(load_transcript(path)) as server:
             reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
             writer.write(b'{"command":"GetQuery","queryName":["x"],"messageID":"1"}\r\n')
-            reply = orjson.loads(await asyncio.wait_for(reader.readline(), 5))
+            reply = json.loads(await asyncio.wait_for(reader.readline(), 5))
             assert reply["response"] == "400"
             writer.write(b"x" * 200_000 + b"\r\n")
             with contextlib.suppress(ConnectionError):
@@ -1187,7 +1186,9 @@ class TestNotificationBursts:
                         }
                         for n in range(count)
                     ]
-                    self._writers[-1].write(b"".join(orjson.dumps(f) + b"\r\n" for f in frames))
+                    self._writers[-1].write(
+                        b"".join(json.dumps(f).encode() + b"\r\n" for f in frames)
+                    )
                 return super()._answer(msg)
 
         panel = Bursty()

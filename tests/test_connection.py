@@ -1,11 +1,11 @@
 """Tests for pyintellicenter connection module (Protocol-based)."""
 
 import asyncio
+import json
 import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
-import orjson
 import pytest
 
 import pyintellicenter.connection as connection_module
@@ -1816,7 +1816,7 @@ class TestTcpFraming:
     async def test_large_frame_across_many_chunks(self):
         protocol, notifications = self._protocol_with_notifications()
         objects = [{"objnam": f"OBJ{i:05d}", "params": {"SNAME": "x" * 50}} for i in range(500)]
-        message = orjson.dumps({"command": "NotifyList", "objectList": objects}) + b"\r\n"
+        message = json.dumps({"command": "NotifyList", "objectList": objects}).encode() + b"\r\n"
 
         chunk_size = 1024
         for offset in range(0, len(message), chunk_size):
