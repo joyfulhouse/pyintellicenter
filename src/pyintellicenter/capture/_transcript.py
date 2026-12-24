@@ -11,7 +11,7 @@ from typing import IO, Any
 
 import orjson
 
-from ._redact import Redactor, scan_for_leaks
+from ._redact import Redactor, find_user_objnams, scan_for_leaks
 
 FORMAT = "pyintellicenter-capture"
 VERSION = 1
@@ -37,18 +37,46 @@ class Transcript:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _record_problem(record: Any) -> str | None:
+    """Return why ``record`` cannot be used, or None."""
+    if not isinstance(record, dict):
+        return "record must be a JSON object"
+    kind = record.get("type")
+    if not isinstance(kind, str):
+        return "type must be a string"
+    if kind == "request" and not _is_int(record.get("seq")):
+        return "a request needs an integer seq"
+    if record.get("request_seq") is not None and not _is_int(record["request_seq"]):
+        return "request_seq must be an integer"
+    if kind in {"response", "notification"} and not isinstance(record.get("payload"), dict | None):
+        return "payload must be a JSON object"
+    if kind == "event":
+        if not isinstance(record.get("event"), str | None):
+            return "event must be a string"
+        if not isinstance(record.get("detail"), dict | None):
+            return "detail must be a JSON object"
+    return None
+
+
 def load_transcript(path: str | Path) -> Transcript:
     """Load and validate a transcript written by ``record``."""
     path = Path(path)
     data = path.read_bytes()
-    lines = [line for line in data.splitlines() if line.strip()]
-    if not lines:
+    parsed: list[tuple[int, Any]] = []
+    for number, line in enumerate(data.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            parsed.append((number, orjson.loads(line)))
+        except orjson.JSONDecodeError as err:
+            raise TranscriptError(f"{path}: line {number}: invalid JSON: {err.msg}") from err
+    if not parsed:
         raise TranscriptError(f"{path}: empty transcript")
-    try:
-        parsed = [orjson.loads(line) for line in lines]
-    except orjson.JSONDecodeError as err:
-        raise TranscriptError(f"{path}: invalid JSON line: {err}") from err
-    header = parsed[0]
+    header = parsed[0][1]
     if not isinstance(header, dict) or header.get("type") != "header":
         raise TranscriptError(f"{path}: first line is not a transcript header")
     if header.get("format") != FORMAT:
@@ -58,9 +86,14 @@ def load_transcript(path: str | Path) -> Transcript:
             f"{path}: transcript version {header.get('version')!r} is not supported "
             f"(this library reads version {VERSION})"
         )
-    records = parsed[1:]
-    if not all(isinstance(r, dict) for r in records):
-        raise TranscriptError(f"{path}: every record must be a JSON object")
+    issues = header.get("issues", [])
+    if not isinstance(issues, list) or not all(_is_int(i) for i in issues):
+        raise TranscriptError(f"{path}: header issues must be a list of integers")
+    records = []
+    for number, record in parsed[1:]:
+        if (problem := _record_problem(record)) is not None:
+            raise TranscriptError(f"{path}: line {number}: {problem}")
+        records.append(record)
     return Transcript(header, records, hashlib.sha256(data).hexdigest(), path)
 
 
@@ -70,8 +103,11 @@ def find_unredacted(transcript: Transcript) -> list[str]:
     This is a safety net, not a guarantee: review a transcript before sharing.
     """
     findings: list[str] = []
+    user_objnams = find_user_objnams(transcript.records)
     for index, record in enumerate([transcript.header, *transcript.records]):
-        findings.extend(f"line {index + 1}: {f}" for f in scan_for_leaks(record))
+        findings.extend(
+            f"line {index + 1}: {f}" for f in scan_for_leaks(record, user_objnams=user_objnams)
+        )
     return findings
 
 

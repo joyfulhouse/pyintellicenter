@@ -29,6 +29,17 @@ if TYPE_CHECKING:
 _ISSUE_LIST = ", ".join(f"#{n}" for n in sorted(ISSUES))
 
 
+def _port(value: str) -> int:
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("must be between 1 and 65535")
+    return port
+
+
+def _listen_port(value: str) -> int:
+    return 0 if value == "0" else _port(value)  # 0: any free port
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m pyintellicenter.capture",
@@ -62,7 +73,7 @@ def _parser() -> argparse.ArgumentParser:
     target = record.add_argument_group("panel")
     target.add_argument("--host", help="Panel IP address or hostname")
     target.add_argument("--discover", action="store_true", help="Find the panel with mDNS")
-    target.add_argument("--port", type=int, help="Default 6681 (tcp) or 6680 (websocket)")
+    target.add_argument("--port", type=_port, help="Default 6681 (tcp) or 6680 (websocket)")
     target.add_argument("--transport", choices=("tcp", "websocket"), default="tcp")
     add_selection(record)
     record.add_argument(
@@ -91,8 +102,8 @@ def _parser() -> argparse.ArgumentParser:
 
     serve = sub.add_parser("serve", help="Serve a transcript as an offline fake panel")
     serve.add_argument("transcript", type=Path)
-    serve.add_argument("--port", type=int, default=6681)
-    serve.add_argument("--bind", default="127.0.0.1", help="Default 127.0.0.1")
+    serve.add_argument("--port", type=_listen_port, default=6681)
+    serve.add_argument("--bind", default="127.0.0.1", help="Default 127.0.0.1 (this machine only)")
 
     checklist = sub.add_parser("checklist", help="(Re)write the per-issue checklists")
     checklist.add_argument("transcript", type=Path)

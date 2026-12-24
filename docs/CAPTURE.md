@@ -36,7 +36,8 @@ library, so you don't need a separate install.
   its `%scope`. A `--host` name is replaced only when it contains a dot (for
   example `panel.local`). A single-label name like `pool` is left alone, so
   equipment names aren't corrupted. The SYSTEM `SNAME` installation identifier
-  becomes `<system-name>`. Firmware `VER` strings are kept exactly as
+  becomes `<system-name>`. The `SNAME` of a PERMIT object (a panel user, which
+  can be a person's name) always becomes `<user-1>` and so on. Firmware `VER` strings are kept exactly as
   reported. Equipment names (for example "Spa Light") are kept unless you pass
   `--pseudonymize-names`.
 - The system snapshot asks only for operational keys. It never requests the
@@ -45,7 +46,7 @@ library, so you don't need a separate install.
 ## Quick start
 
 ```bash
-pip install --pre "pyintellicenter>=0.5.0b1"
+pip install "pyintellicenter>=0.5.0"
 
 # See exactly what would be sent, without connecting:
 python -m pyintellicenter.capture probes --issue 99
@@ -63,8 +64,9 @@ for `--duration` seconds (120 by default), counted from the end of the reads
 the tool keeps retrying for the whole window. Once connected, it sends every
 selected read, the experimental ones included. If the connection drops, it records the
 disconnect, keeps reconnecting, and records the outage length. After each
-reconnect it re-sends every read, so a panel restart shows up as before/after
-snapshots. Use `--no-reconnect` to stop at the first disconnect instead. Press
+reconnect it re-sends every read except the experimental ones, so a panel
+restart shows up as before/after snapshots. Experimental reads are sent again
+only if the drop came before the first set of reads finished. Use `--no-reconnect` to stop at the first disconnect instead. Press
 Ctrl+C to stop early: the partial transcript and checklists are kept.
 
 ## Per-issue commands
@@ -73,11 +75,11 @@ Ctrl+C to stop early: the partial transcript and checklists are kept.
 |---|---|---|
 | #99 | `record --issue 99 --duration 600` | Every SCHED field (TIME/TIMOUT, START/STOP, DAY, VACFLO, heater refs), HEATER objects, schedule notifications |
 | #100 | `record --issue 100 --duration 600` | CIRCUIT and CIRCGRP objects with USE/SET/SYNC/SWIM/LIMIT, and their notifications while you use the app |
-| #101 | `record --issue 101 --experimental --history-start '<value>' --history-end '<value>'` | One `ReadHistoryMessage`, with your strings sent verbatim, and every response frame |
+| #101 | `record --issue 101 --experimental --history-start '<value>' --history-end '<value>'` | One `ReadHistoryMessage`, with your strings sent verbatim, and the first response frame (see [Limits](#limits)) |
 | #102 | `record --issue 102 --experimental` | Active STATUS (alert) objects and `GetStatusMessageFlags` |
 | #103 | `record --issue 103 --duration 600` | CHEM objects (any SUBTYP, plus BODY/PUMP/TIME/OPSTATE), PUMP objects, modules, hardware definition |
 | #104 | `record --issue 104 --duration 600` | Circuits, groups, CIRCGRP rows, `GetConfiguration`, `GetHardwareDefinition` |
-| #105 | `record --issue 105 --experimental` | PERMIT records (passcode presence only), REMOTE/REMBTN objects, `GetRemotes` |
+| #105 | `record --issue 105 --experimental` | PERMIT records (passcode presence only, user names as `<user-N>`), REMOTE/REMBTN objects, `GetRemotes` |
 | #106 | `record --issue 106 --duration 3600` | `_5451` VER/UPDATE/IN/PROGRESS/AUTO, module VERs, and notifications through any update and reboot |
 | #107 | `record --issue 107 --duration 600` | `_FDR` EVENTSTATUS/EVENTID snapshot and notifications. Absent fields stay absent |
 | #132 | `record --issue 132 --duration 1800` | SYSTEM, SYSTIM clock, panel/module and light state across a power cycle, with disconnect/reconnect timing |
@@ -110,7 +112,7 @@ monotonic clock), `utc`, and `type`. The types are:
 
 - `request` and `response`: correlated by `request_seq`, labelled with the probe id.
 - `error`: `kind` is `response` (with the panel's `code`), `timeout` or `connection`.
-- `notification`: a raw `NotifyList` frame.
+- `notification`: one `NotifyList` frame, redacted, in arrival order.
 - `probe_skipped`: a probe that had nothing to send.
 - `event`: `connected`, `passive_window`, `disconnected`, `reconnected` (with
   `outage_seconds`), `connect_failed`, `discovery` or `finished`.
@@ -126,16 +128,19 @@ did in the app and when. Fill those in before posting.
 ```bash
 python -m pyintellicenter.capture replay transcript.jsonl     # summary + redaction check
 python -m pyintellicenter.capture checklist transcript.jsonl  # regenerate checklists
-python -m pyintellicenter.capture serve transcript.jsonl --port 6681  # fake panel on 127.0.0.1
+python -m pyintellicenter.capture serve transcript.jsonl --port 6681  # fake panel
 ```
 
 `replay` exits non-zero when it finds anything that looks like a credential,
-a contact field, an IPv4 or IPv6 address, a MAC or an email address. It is a
+a contact field, a panel user name, an IPv4 or IPv6 address, a MAC or an email address. It is a
 safety net and can't recognise every personal value, for example a name typed
-into an equipment label. Read the transcript yourself too. `serve` answers matching reads from the recorded
-responses, sends the recorded notifications after the first subscription, and
-refuses writes with a `400`. Maintainers use it to run the library against a
-reporter's panel offline.
+into an equipment label. Read the transcript yourself too.
+
+`serve` listens on 127.0.0.1 unless you pass `--bind`. It answers reads that are
+identical to recorded ones, sends the recorded notifications after the first
+subscription, and refuses writes and unrecorded reads with a `400`. Use it to
+repeat the capture's own requests offline. It isn't a full panel:
+`ICModelController.start()` sends different requests, so it fails against it.
 
 The same functions are importable: `run_capture`, `CaptureOptions`,
 `load_transcript`, `summarize_transcript`, `find_unredacted`,
@@ -143,6 +148,10 @@ The same functions are importable: `run_capture`, `CaptureOptions`,
 
 ## Limits
 
+- Only the first frame that answers a request is recorded. If a panel splits a
+  reply into several frames with the same `messageID`, the later ones are
+  missing, so one recorded `ReadHistoryMessage` frame doesn't show that the
+  reply had only one (#101).
 - A capture is evidence for one panel, firmware and transport. It doesn't
   establish support on other panels.
 - The tool observes. It can't tell whether a later physical change was caused

@@ -295,7 +295,7 @@ def observe_history_frames(
         message_id=message_id,
         frame_count=len(correlated),
         uncorrelated_frame_count=uncorrelated,
-        response_codes=tuple(frame.get("response") for frame in correlated),
+        response_codes=tuple(deepcopy(frame.get("response")) for frame in correlated),
         complete=None,
         _frames=tuple(correlated),
     )

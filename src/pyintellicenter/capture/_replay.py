@@ -28,7 +28,9 @@ class ReplayServer:
     Requests are matched by command and fields to recorded responses, in
     recorded order (the last answer repeats). Writes and unknown requests get
     a ``400`` response and change nothing. Recorded notifications are sent
-    once per client, after its first ``RequestParamList``. Requests whose
+    once per client, after its first ``RequestParamList``. Only requests
+    identical to recorded ones are answered, so ``ICModelController.start()``,
+    whose requests differ from the capture probes, does not complete. Requests whose
     recording timed out get no reply. Binds to ``127.0.0.1`` by default.
     """
 
@@ -130,6 +132,9 @@ class ReplayServer:
                         writer.write(orjson.dumps(pending.popleft()) + b"\r\n")
                 await writer.drain()
         except (ConnectionError, asyncio.CancelledError):
+            pass
+        except ValueError:
+            # A line over the stream limit: drop this client, keep serving.
             pass
         finally:
             self._writers.discard(writer)

@@ -76,7 +76,7 @@ def check_read_only(command: str, fields: Mapping[str, Any]) -> None:
         if extra:
             raise ReadOnlyViolation(f"GetQuery: unexpected fields {sorted(extra)}")
         name = fields.get("queryName")
-        if name not in READ_ONLY_QUERIES:
+        if not isinstance(name, str) or name not in READ_ONLY_QUERIES:
             raise ReadOnlyViolation(f"GetQuery: {name!r} is not an allowlisted read")
         if not isinstance(fields.get("arguments", ""), str):
             raise ReadOnlyViolation("GetQuery: arguments must be a string")
