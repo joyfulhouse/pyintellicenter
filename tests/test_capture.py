@@ -1437,6 +1437,58 @@ class TestReconnectChanges:
             "P": {"READY": {"before": "OFF", "before_t": 4, "after": "ON", "after_t": 9}}
         }
 
+    @pytest.mark.parametrize("after", ["1", "2", "3"])
+    def test_notification_during_a_read_makes_the_value_unclear(
+        self, after: str, tmp_path: Path, capsys
+    ):
+        """It may be older or newer than the answer, whichever is recorded first."""
+        t = _Rows()
+        seq = t.request("clock.snapshot", "INCR")
+        t.notify("C", MIN="2", HOUR="7", DAY="MON")
+        row = {"objnam": "C", "params": {"MIN": "1", "HOUR": "7"}}
+        t.respond("clock.snapshot", seq, {"response": "200", "objectList": [row]})
+        t.reconnect()
+        t.read("clock.snapshot", {"C": {"MIN": after, "HOUR": "8", "DAY": "TUE"}})
+        (change,) = t.changes(tmp_path)
+        result = change["probes"]["clock.snapshot"]
+        assert _values(result) == {"C": {"HOUR": ("7", "8")}}
+        assert result["unclear"] == {"C": ["DAY", "MIN"]}
+        shown = capsys.readouterr().out
+        assert "a notification arrived during the read: DAY, MIN" in shown
+        assert "No difference" not in shown
+
+    def test_later_notification_settles_an_unclear_value(self, tmp_path: Path):
+        t = _Rows()
+        seq = t.request("clock.snapshot", "INCR")
+        t.notify("C", MIN="2")
+        row = {"objnam": "C", "params": {"MIN": "1"}}
+        t.respond("clock.snapshot", seq, {"response": "200", "objectList": [row]})
+        t.notify("C", MIN="3")
+        t.reconnect()
+        t.read("clock.snapshot", {"C": {"MIN": "3"}})
+        (change,) = t.changes(tmp_path)
+        result = change["probes"]["clock.snapshot"]
+        assert (result["changed"], result["unclear"]) == ({}, {})
+
+    def test_long_values_show_where_they_differ(self, tmp_path: Path, capsys):
+        t = _Rows()
+        t.read("panels.snapshot", {"P": {"LIST": "x" * 500 + "OLD" + "y" * 500}})
+        t.reconnect()
+        t.read("panels.snapshot", {"P": {"LIST": "x" * 500 + "NEW" + "y" * 500}})
+        t.changes(tmp_path)
+        (line,) = [x for x in capsys.readouterr().out.splitlines() if "P LIST:" in x]
+        before, after = line.split(" -> ")
+        assert "xOLDy" in before and "xNEWy" in after
+        assert len(line) < 600
+
+    def test_checklist_warns_that_it_repeats_values(self, tmp_path: Path):
+        t = _Rows()
+        t.read("clock.snapshot", {"C": {"MIN": "1"}})
+        t.changes(tmp_path)
+        steps = (tmp_path / "CHECKLIST-132.md").read_text().split("## Before posting")[1]
+        assert "Read the transcript and this file" in steps
+        assert "capture checklist t.jsonl" in steps
+
     @pytest.mark.parametrize(
         "payload",
         [

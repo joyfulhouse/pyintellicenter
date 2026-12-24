@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from os.path import commonprefix
 from typing import TYPE_CHECKING, Any
 
 from ._probes import PROBES
@@ -100,8 +101,12 @@ _NO_SCOPE: _Scope = ("", ())
 
 @dataclass(slots=True)
 class _Object:
-    """An object as one read showed it. ``params`` is None if unreadable."""
+    """An object as one read showed it. ``params`` is None if unreadable.
 
+    ``asked`` and ``index`` are the positions of the request and the response.
+    """
+
+    asked: int
     index: int
     t: Any
     params: dict[str, Any] | None
@@ -161,7 +166,7 @@ class _Connection:
         self.event = event
         self.probes: dict[str, _ProbeReads] = {}
         self.notified: list[tuple[int, Any, Any]] = []
-        self._requests: dict[int, tuple[str, _Scope]] = {}
+        self._requests: dict[int, tuple[int, str, _Scope]] = {}
 
     def add(self, index: int, record: dict[str, Any]) -> None:
         kind = record.get("type")
@@ -176,12 +181,12 @@ class _Connection:
         if kind == "request":
             scope = _scope(record.get("payload"))
         elif request is not None:
-            probe, scope = request
+            _, probe, scope = request
         if not isinstance(probe, str) or probe not in _PROBE_ORDER:
             return
         reads = self.probes.setdefault(probe, _ProbeReads())
         if kind == "request":
-            self._requests[record["seq"]] = (probe, scope)
+            self._requests[record["seq"]] = (index, probe, scope)
             reads.failed(scope, "no response recorded")
         elif kind == "probe_skipped":
             reads.failed(scope, f"not sent: {record.get('reason')}")
@@ -191,7 +196,7 @@ class _Connection:
         elif request is None:
             reads.failed(scope, "the response matches no request on this connection")
         else:
-            result = _read(index, record)
+            result = _read(request[0], index, record)
             if isinstance(result, _Read):
                 reads.answered(scope, result)
             else:
@@ -228,7 +233,7 @@ def _object_rows(rows: Iterable[Any]) -> Iterable[tuple[str | None, dict[str, An
         )
 
 
-def _read(index: int, record: dict[str, Any]) -> _Read | str:
+def _read(asked: int, index: int, record: dict[str, Any]) -> _Read | str:
     """Return the objects of a response, or why it cannot be compared."""
     payload = record.get("payload")
     rows = _rows(payload)
@@ -245,7 +250,7 @@ def _read(index: int, record: dict[str, Any]) -> _Read | str:
         known = read.objects.get(objnam)
         if known is None:
             read.objects[objnam] = _Object(
-                index, record.get("t"), None if params is None else dict(params)
+                asked, index, record.get("t"), None if params is None else dict(params)
             )
         elif known.params is not None and params is not None:
             known.params.update(params)
@@ -262,6 +267,11 @@ def _reconnect_changes(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     that a later notification updated before the disconnect counts with the
     notified value. Whether an object exists is judged from the reads alone.
 
+    A notification recorded between a request and its response may be older or
+    newer than that response: the recorder writes notifications as they arrive
+    and a response slightly later. If the two disagree, the value before the
+    disconnect is unknown and the key is listed as ``unclear``.
+
     Differences are reported without any claim about their cause. Only the
     probes in ``PROBES`` are compared. Each entry has:
 
@@ -269,7 +279,8 @@ def _reconnect_changes(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     - ``probes``: ``{probe: result}`` for the probes read on both sides, with
       ``changed`` (``{objnam: {key: {"before", "before_t", "after",
       "after_t"}}}``, one side left out if the key was absent there),
-      ``appeared`` and ``disappeared`` objects, ``not_compared`` objects (on
+      ``unclear`` (``{objnam: [key]}``, see above), ``appeared`` and
+      ``disappeared`` objects, ``not_compared`` objects (on
       one side only, but the other side did not ask for them or could not be
       read) and ``incomplete`` (why part of a read is missing, or None);
     - ``not_compared``: ``{probe: reason}`` for the other probes.
@@ -333,6 +344,7 @@ def _compare(
     ]
     result: dict[str, Any] = {
         "changed": {},
+        "unclear": {},
         "appeared": [],
         "disappeared": [],
         "not_compared": [],
@@ -347,29 +359,39 @@ def _compare(
         elif old.params is None or new.params is None:
             result["not_compared"].append(objnam)
         else:
-            changed = _changed_params(old, new, notified.get(objnam, {}))
+            changed, unclear = _changed_params(old, new, notified.get(objnam, {}))
             if changed:
                 result["changed"][objnam] = changed
+            if unclear:
+                result["unclear"][objnam] = unclear
     return result
 
 
 def _changed_params(
     old: _Object, new: _Object, notified: dict[str, tuple[int, Any, Any]]
-) -> dict[str, dict[str, Any]]:
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
     assert old.params is not None and new.params is not None
     changed: dict[str, dict[str, Any]] = {}
+    unclear: list[str] = []
     for key in sorted(old.params.keys() | new.params.keys()):
         sides: dict[str, Any] = {}
         note = notified.get(key)
         if note is not None and note[0] > old.index:
             sides.update(before=note[2], before_t=note[1])
+        elif (
+            note is not None
+            and note[0] > old.asked
+            and (key not in old.params or old.params[key] != note[2])
+        ):
+            unclear.append(key)
+            continue
         elif key in old.params:
             sides.update(before=old.params[key], before_t=old.t)
         if key in new.params:
             sides.update(after=new.params[key], after_t=new.t)
         if "before" not in sides or "after" not in sides or sides["before"] != sides["after"]:
             changed[key] = sides
-    return changed
+    return changed, unclear
 
 
 def _name(value: str) -> str:
@@ -377,13 +399,18 @@ def _name(value: str) -> str:
     return json.dumps(value)[1:-1]
 
 
-def _side(sides: dict[str, Any], side: str) -> str:
-    if side not in sides:
-        return "absent"
-    text = json.dumps(sides[side])
-    if len(text) > 200:
-        text = f"{text[:200]}... ({len(text)} characters)"
-    return f"{text} (t={sides[f'{side}_t']})"
+def _difference(sides: dict[str, Any]) -> str:
+    texts = {side: json.dumps(sides[side]) for side in ("before", "after") if side in sides}
+    # Long values are cut so that the first difference is visible.
+    start = max(0, len(commonprefix(list(texts.values()))) - 50) if len(texts) == 2 else 0
+    shown = {"before": "absent", "after": "absent"}
+    for side, text in texts.items():
+        if len(text) > 200:
+            part = f"{'...' if start else ''}{text[start : start + 200]}"
+            more = "..." if start + 200 < len(text) else ""
+            text = f"{part}{more} ({len(text)} characters)"
+        shown[side] = f"{text} (t={sides[f'{side}_t']})"
+    return f"{shown['before']} -> {shown['after']}"
 
 
 def format_reconnect_change(
@@ -399,9 +426,14 @@ def format_reconnect_change(
         if probes is not None and probe not in probes:
             continue
         found = [
-            f"    {_name(objnam)} {_name(key)}: {_side(sides, 'before')} -> {_side(sides, 'after')}"
+            f"    {_name(objnam)} {_name(key)}: {_difference(sides)}"
             for objnam, changed in result["changed"].items()
             for key, sides in changed.items()
+        ]
+        found += [
+            f"    {_name(objnam)}: value before the outage unclear, a notification arrived "
+            f"during the read: {', '.join(map(_name, keys))}"
+            for objnam, keys in result["unclear"].items()
         ]
         for label, key in (
             ("only in the read before", "disappeared"),

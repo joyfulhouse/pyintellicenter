@@ -184,8 +184,8 @@ authorization under the #100 evidence rules:
    circuits and `OBJTYP=STATUS`, capturing every frame until 5 minutes after
    reconnect, plus the mDNS announcements. This shows whether `READY`, alerts,
    or the clock give a usable boot signal. The capture tool can record it
-   (`record --issue 132`, without mDNS), and `replay` lists what changed
-   across the reconnect.
+   (`record --issue 132 --issue 102 --duration 1800`, without mDNS; #102 adds
+   the `STATUS` objects), and `replay` lists what changed across the reconnect.
 4. **Mixed prestate (only if consumers need resync while lights are on).**
    Sync from `(OFF, ON, ON)` with identical child `USE`, using the full
    same-connection capture contract in [LIGHT_GROUP_ACTIONS.md](LIGHT_GROUP_ACTIONS.md).

@@ -141,7 +141,15 @@ list the changes across each reconnect: values that differ, fields and objects
 that are only in one of the two reads, and reads that could not be compared.
 The last read before the drop, updated with later notifications, is compared
 with the first read after it. A difference doesn't show what caused it. Clocks
-always move, and anything can change while the connection is down.
+always move, and anything can change while the connection is down. If a
+notification arrived while a read was waiting for its answer and the two
+disagree, the order is unknown and the field is listed as unclear. Redacted
+values such as passcodes look the same before and after, even if they changed.
+
+The checklists can therefore repeat values from the transcript, and the
+redaction check doesn't read them. Read them before posting. If you edit the
+transcript, run `checklist` again. It overwrites the files, so do that before
+filling them in.
 
 `serve` listens on 127.0.0.1 unless you pass `--bind`. It answers reads that are
 identical to recorded ones, sends the recorded notifications after the first
