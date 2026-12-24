@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from pyintellicenter import _json
 from pyintellicenter._json import JSONDecodeError, dumps, loads
 from pyintellicenter.connection import ICProtocol
 
@@ -81,6 +82,20 @@ def test_nesting_limit_is_the_same_on_every_platform():
     # Many shallow containers are fine, and so are brackets inside strings.
     assert len(loads(b"[" + b"[{}]," * 2000 + b"[]]")) == 2001
     assert loads(b'["' + b"[{" * 2000 + b'"]') == ["[{" * 2000]
+    deepest = b"[" * 1023 + b"]" * 1023
+    assert len(loads(b"[[]," + deepest + b"," + deepest + b"]")) == 3
+    with pytest.raises(JSONDecodeError):
+        loads(b'{"a":' + b"[" * 1024 + b"]" * 1024 + b',"a":1}')
+    with pytest.raises(JSONDecodeError):  # brackets in strings do not count
+        loads(b'["]\\"]",' * 1025 + b"1" + b"]" * 1025)
+
+
+def test_deep_nesting_never_reaches_the_parser(monkeypatch: pytest.MonkeyPatch):
+    # Python 3.13 can crash there if the thread's stack is small.
+    monkeypatch.setattr(_json, "_decode", lambda _: pytest.fail("parsed"))
+    for data in (INVALID["very deep nesting"], b"[" * 100_000, b'{"a":[' * 50_000):
+        with pytest.raises(JSONDecodeError, match="nesting too deep"):
+            loads(data)
 
 
 def test_dumps_is_compact_utf8():

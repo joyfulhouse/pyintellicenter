@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from json import JSONDecodeError
 from typing import Any, NoReturn
 
@@ -18,6 +19,9 @@ __all__ = ["JSONDecodeError", "dumps", "loads"]
 _MIN_INT = -(2**63)
 _MAX_INT = 2**64 - 1
 _MAX_DEPTH = 1024
+# Strings (also an unfinished one) and everything else that is not a bracket.
+# Possessive, so that it stays linear on any input.
+_NOT_BRACKETS = re.compile(r'"(?:[^"\\]++|\\.)*+"?|[^"\[\]{}]++', re.DOTALL)
 
 
 def _reject_constant(name: str) -> NoReturn:
@@ -40,21 +44,19 @@ def _parse_int(text: str) -> int | float:
     return _parse_float(text)
 
 
-def _check_depth(text: str, value: Any) -> None:
-    """Reject deep nesting; how deep ``json`` itself goes depends on the platform."""
+def _check_depth(text: str) -> None:
+    """Reject deep nesting before it is parsed.
+
+    How deep ``json`` itself goes depends on the platform, and Python 3.13 can
+    overflow a small thread stack.
+    """
     if text.count("[") + text.count("{") <= _MAX_DEPTH:
         return
-    level = [value]
-    for _ in range(_MAX_DEPTH):
-        level = [
-            child
-            for parent in level
-            for child in (parent.values() if type(parent) is dict else parent)
-            if type(child) is dict or type(child) is list
-        ]
-        if not level:
-            return
-    raise ValueError("nesting too deep")
+    depth = 0
+    for bracket in _NOT_BRACKETS.sub("", text):
+        depth += 1 if bracket in "[{" else -1
+        if depth > _MAX_DEPTH:
+            raise ValueError("nesting too deep")
 
 
 _decode = json.JSONDecoder(
@@ -70,9 +72,8 @@ def loads(data: str | bytes | bytearray) -> Any:
     """Decode one strict JSON document, or raise :class:`JSONDecodeError`."""
     try:
         text = data if isinstance(data, str) else data.decode("utf-8")
+        _check_depth(text)
         value = _decode(text)
-        if type(value) is dict or type(value) is list:
-            _check_depth(text, value)
         if "\\ud" in text or "\\uD" in text:
             # An escaped surrogate without its pair cannot be encoded again.
             _encode(value).encode("utf-8")

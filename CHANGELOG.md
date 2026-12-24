@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `None`, dicts, lists and tuples). `orjson` also converted datetimes, UUIDs,
   dataclasses and plain enums, which now raise `TypeError`, as do `NaN` and
   infinity, which it sent as `null`. Dict keys that are numbers become strings
-  instead of raising. Nothing in this library sent such values.
+  and integers beyond 64 bits are sent, instead of raising. Nothing in this library sent such values.
 
 ## [0.5.0] - 2026-12-23
 
