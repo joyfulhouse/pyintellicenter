@@ -1209,3 +1209,450 @@ class TestNotificationBursts:
             if r["type"] == "notification"
         ]
         assert seen == [str(n) for n in range(count)]
+
+
+# --------------------------------------------------------------------------
+# Differences across a reconnect (#132)
+# --------------------------------------------------------------------------
+
+
+class _Rows:
+    """Hand-written transcript records with increasing ``seq`` and ``t``."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    def add(self, **record: Any) -> int:
+        seq = len(self.rows) + 1
+        self.rows.append({"seq": seq, "t": seq, **record})
+        return seq
+
+    def request(self, probe: str, *names: str) -> int:
+        fields = {"condition": "", "objectList": [{"objnam": n, "keys": ["READY"]} for n in names]}
+        return self.add(type="request", probe=probe, payload=fields)
+
+    def respond(self, probe: str, seq: int | None, payload: Any) -> None:
+        self.add(type="response", probe=probe, request_seq=seq, payload=payload)
+
+    def read(self, probe: str, objects: dict[str, Any], names: tuple[str, ...] = ("INCR",)) -> None:
+        rows = [{"objnam": n, "params": p} for n, p in objects.items()]
+        self.respond(probe, self.request(probe, *names), {"response": "200", "objectList": rows})
+
+    def fail(self, probe: str, *names: str, kind: str = "timeout") -> None:
+        seq = self.request(probe, *names)
+        self.add(type="error", probe=probe, request_seq=seq, kind=kind)
+
+    def notify(self, objnam: str, **params: Any) -> None:
+        rows = [{"objnam": objnam, "params": params}]
+        self.add(type="notification", payload={"command": "NotifyList", "objectList": rows})
+
+    def reconnect(self) -> None:
+        self.add(type="event", event="disconnected", detail=None)
+        self.add(type="event", event="reconnected", detail={"outage_seconds": 9, "attempts": 1})
+
+    def changes(self, tmp_path: Path) -> list[dict[str, Any]]:
+        path = _write_transcript(tmp_path / "t.jsonl", *self.rows, issues=[132])
+        assert main(["replay", str(path)]) == 0
+        assert main(["checklist", str(path)]) == 0
+        changes: list[dict[str, Any]] = summarize_transcript(load_transcript(path))[
+            "reconnect_changes"
+        ]
+        return changes
+
+
+def _values(result: dict[str, Any]) -> dict[str, dict[str, tuple[Any, Any]]]:
+    return {
+        objnam: {k: (v.get("before", "absent"), v.get("after", "absent")) for k, v in keys.items()}
+        for objnam, keys in result["changed"].items()
+    }
+
+
+class TestReconnectChanges:
+    async def test_recorded_reconnect_reports_differences(self, tmp_path: Path, capsys):
+        first = SyntheticPanel()
+        await first.start()
+        out = tmp_path / "cap"
+        options = CaptureOptions(
+            host="127.0.0.1",
+            port=first.port,
+            duration=30.0,
+            out_dir=out,
+            issues=(132,),
+            reconnect_delay=0.05,
+        )
+        second = SyntheticPanel(port=first.port)
+        second.objects["_C10C"]["MIN"] = "10,25,00"
+        del second.objects["C0004"]
+
+        path = out / "transcript.jsonl"
+
+        async def recorded(count: int, **wanted: Any) -> None:
+            def matches() -> int:
+                lines = path.read_bytes().splitlines() if path.exists() else []
+                return sum(wanted.items() <= json.loads(line).items() for line in lines)
+
+            while matches() < count:  # noqa: ASYNC110 - the file has no event to wait for
+                await asyncio.sleep(0.02)
+
+        # circuits.subscribe is the last read for issue 132.
+        last_read = {"type": "response", "probe": "circuits.subscribe"}
+        capture = asyncio.create_task(run_capture(options))
+        try:
+            async with asyncio.timeout(25):
+                await recorded(1, **last_read)
+                await first.notify("C0002", USE="BLUER")
+                await recorded(1, type="notification")
+                await first.stop()
+                await second.start()
+                await recorded(2, **last_read)
+        finally:
+            capture.cancel()
+            await asyncio.gather(capture, return_exceptions=True)
+            await first.stop()
+            await second.stop()
+
+        (change,) = summarize_transcript(load_transcript(path))["reconnect_changes"]
+        assert change["outage_seconds"] > 0
+        assert change["not_compared"] == {}
+        probes = change["probes"]
+        assert _values(probes["clock.snapshot"]) == {"_C10C": {"MIN": ("10,20,30", "10,25,00")}}
+        assert _values(probes["system.snapshot"]) == {}
+        # The notified value is the last one shown before the disconnect.
+        assert _values(probes["circuits.snapshot"]) == {"C0002": {"USE": ("BLUER", "REDR")}}
+        assert probes["circuits.snapshot"]["disappeared"] == ["C0004"]
+        # The subscription no longer asked for C0004, so it says nothing about it.
+        assert probes["circuits.subscribe"]["disappeared"] == []
+        assert probes["circuits.subscribe"]["not_compared"] == ["C0004"]
+
+        capsys.readouterr()
+        assert main(["replay", str(path)]) == 0
+        replayed = capsys.readouterr().out
+        assert '_C10C MIN: "10,20,30" (t=' in replayed
+        assert "only in the read before: C0004" in replayed
+        assert "No difference: system.snapshot" in replayed
+        assert main(["checklist", str(path)]) == 0
+        checklist = (out / "CHECKLIST-132.md").read_text()
+        assert "## Changes across reconnects" in checklist
+        assert '-> "10,25,00" (t=' in checklist
+
+    def test_without_a_reconnect_nothing_is_added(self, tmp_path: Path, capsys):
+        t = _Rows()
+        t.read("clock.snapshot", {"_C10C": {"MIN": "1"}})
+        t.read("clock.snapshot", {"_C10C": {"MIN": "2"}})
+        assert t.changes(tmp_path) == []
+        assert "Changes across" not in capsys.readouterr().out
+        assert "Changes across" not in (tmp_path / "CHECKLIST-132.md").read_text()
+
+    def test_keys_and_objects_that_come_and_go(self, tmp_path: Path):
+        t = _Rows()
+        t.read("panels.snapshot", {"A": {"READY": "ON", "OLD": None}, "GONE": {}})
+        t.reconnect()
+        t.read("panels.snapshot", {"A": {"READY": "ON", "NEW": None}, "FRESH": {}})
+        (change,) = t.changes(tmp_path)
+        result = change["probes"]["panels.snapshot"]
+        assert result["changed"] == {
+            "A": {
+                "NEW": {"before_t": 2, "after": None, "after_t": 6},
+                "OLD": {"before": None, "before_t": 2, "after_t": 6},
+            }
+        }
+        assert (result["appeared"], result["disappeared"]) == (["FRESH"], ["GONE"])
+        assert (result["not_compared"], result["incomplete"]) == ([], None)
+
+    def test_probes_that_cannot_be_compared_are_named(self, tmp_path: Path, capsys):
+        t = _Rows()
+        t.read("system.snapshot", {"_5451": {"READY": "ON"}})
+        t.read("clock.snapshot", {"_C10C": {"MIN": "1"}})
+        t.read("panels.snapshot", {"P": {}})
+        t.read("modules.snapshot", {"M": {}})
+        t.fail("circuits.snapshot", "INCR", kind="connection")
+        t.reconnect()
+        t.fail("system.snapshot", "INCR")
+        t.request("clock.snapshot", "INCR")
+        t.add(type="probe_skipped", probe="modules.snapshot", reason="nothing to ask")
+        t.read("circuits.snapshot", {"C1": {}})
+        (change,) = t.changes(tmp_path)
+        assert change["probes"] == {}
+        assert change["not_compared"] == {
+            "system.snapshot": "after the outage: read failed: timeout",
+            "clock.snapshot": "after the outage: no response recorded",
+            "panels.snapshot": "not read again after the reconnect",
+            "modules.snapshot": "after the outage: not sent: nothing to ask",
+            "circuits.snapshot": "before the outage: read failed: connection",
+        }
+        assert "panels.snapshot: not read again" in capsys.readouterr().out
+
+    def test_split_reads_are_combined_and_a_failed_part_is_not_missing(self, tmp_path: Path):
+        t = _Rows()
+        t.read("circuits.subscribe", {"A": {"USE": "1"}, "B": {"USE": "1"}}, ("A", "B"))
+        t.read("circuits.subscribe", {"C": {"USE": "1"}, "D": {"USE": "1"}}, ("C", "D"))
+        t.reconnect()
+        # The parts are cut differently, and one of them fails.
+        t.read("circuits.subscribe", {"A": {"USE": "1"}}, ("A",))
+        t.read("circuits.subscribe", {"C": {"USE": "2"}}, ("B", "C"))
+        t.fail("circuits.subscribe", "D")
+        (change,) = t.changes(tmp_path)
+        result = change["probes"]["circuits.subscribe"]
+        assert _values(result) == {"C": {"USE": ("1", "2")}}
+        assert result["disappeared"] == ["B"]
+        assert result["not_compared"] == ["D"]
+        assert result["incomplete"] == "after the outage: read failed: timeout"
+
+    def test_nearest_reads_on_each_side_are_used(self, tmp_path: Path):
+        t = _Rows()
+        t.read("clock.snapshot", {"C": {"MIN": "1"}, "X": {}})
+        t.read("clock.snapshot", {"C": {"MIN": "2"}})
+        t.fail("clock.snapshot", "INCR")  # does not hide the last good read
+        t.reconnect()
+        t.read("clock.snapshot", {"C": {"MIN": "3"}})
+        t.read("clock.snapshot", {"C": {"MIN": "4"}, "X": {}})
+        (change,) = t.changes(tmp_path)
+        result = change["probes"]["clock.snapshot"]
+        assert _values(result) == {"C": {"MIN": ("2", "3")}}
+        assert (result["appeared"], result["disappeared"]) == ([], [])
+
+    def test_each_outage_compares_with_the_last_good_read(self, tmp_path: Path):
+        t = _Rows()
+        t.read("clock.snapshot", {"C": {"MIN": "1"}})
+        t.reconnect()
+        t.fail("clock.snapshot", "INCR", kind="connection")
+        t.reconnect()
+        t.read("clock.snapshot", {"C": {"MIN": "2"}})
+        t.reconnect()
+        t.read("clock.snapshot", {"C": {"MIN": "2"}})
+        cut, spanning, same = t.changes(tmp_path)
+        assert list(cut["not_compared"]) == ["clock.snapshot"]
+        assert spanning["probes"]["clock.snapshot"]["changed"] == {
+            "C": {"MIN": {"before": "1", "before_t": 2, "after": "2", "after_t": 10}}
+        }
+        assert same["probes"]["clock.snapshot"]["changed"] == {}
+
+    def test_only_notifications_between_the_read_and_the_drop_count(self, tmp_path: Path):
+        t = _Rows()
+        t.notify("P", READY="STALE", SUBTYP="STALE")
+        t.read("panels.snapshot", {"P": {"READY": "ON"}})
+        t.notify("P", READY="OFF", OTHER="not part of this probe")
+        t.reconnect()
+        t.notify("P", READY="LATE")
+        t.read("panels.snapshot", {"P": {"READY": "ON"}})
+        (change,) = t.changes(tmp_path)
+        assert change["probes"]["panels.snapshot"]["changed"] == {
+            "P": {"READY": {"before": "OFF", "before_t": 4, "after": "ON", "after_t": 9}}
+        }
+
+    @pytest.mark.parametrize("after", ["1", "2", "3"])
+    def test_notification_during_a_read_makes_the_value_unclear(
+        self, after: str, tmp_path: Path, capsys
+    ):
+        """It may be older or newer than the answer, whichever is recorded first."""
+        t = _Rows()
+        seq = t.request("clock.snapshot", "INCR")
+        t.notify("C", MIN="2", HOUR="7", DAY="MON")
+        row = {"objnam": "C", "params": {"MIN": "1", "HOUR": "7"}}
+        t.respond("clock.snapshot", seq, {"response": "200", "objectList": [row]})
+        t.reconnect()
+        t.read("clock.snapshot", {"C": {"MIN": after, "HOUR": "8", "DAY": "TUE"}})
+        (change,) = t.changes(tmp_path)
+        result = change["probes"]["clock.snapshot"]
+        assert _values(result) == {"C": {"HOUR": ("7", "8")}}
+        assert set(result["unclear"]["C"]) == {"DAY", "MIN"}
+        assert result["unclear"]["C"]["MIN"] == {
+            "before": [{"value": "2", "t": 2}, {"value": "1", "t": 3}],
+            "after": after,
+            "after_t": 7,
+        }
+        shown = capsys.readouterr().out
+        assert f'C MIN: "2" (t=2) or "1" (t=3), order unknown -> "{after}" (t=7)' in shown
+        assert 'C DAY: "MON" (t=2) or absent (t=3), order unknown -> "TUE" (t=7)' in shown
+        assert "No difference" not in shown
+
+    def test_later_notification_settles_an_unclear_value(self, tmp_path: Path):
+        t = _Rows()
+        seq = t.request("clock.snapshot", "INCR")
+        t.notify("C", MIN="2")
+        row = {"objnam": "C", "params": {"MIN": "1"}}
+        t.respond("clock.snapshot", seq, {"response": "200", "objectList": [row]})
+        t.notify("C", MIN="3")
+        t.reconnect()
+        t.read("clock.snapshot", {"C": {"MIN": "3"}})
+        (change,) = t.changes(tmp_path)
+        result = change["probes"]["clock.snapshot"]
+        assert (result["changed"], result["unclear"]) == ({}, {})
+
+    def test_later_read_by_another_probe_counts(self, tmp_path: Path):
+        """READY changed between the two reads, so not across the reconnect."""
+        t = _Rows()
+        t.read("system.snapshot", {"S": {"READY": "OFF"}})
+        t.read("system.subscribe", {"S": {"READY": "ON"}}, ("S",))
+        t.reconnect()
+        t.read("system.snapshot", {"S": {"READY": "ON"}})
+        t.read("system.subscribe", {"S": {"READY": "OFF"}}, ("S",))
+        (change,) = t.changes(tmp_path)
+        assert change["probes"]["system.snapshot"]["changed"] == {}
+        # Its own first read after the outage still differs.
+        assert _values(change["probes"]["system.subscribe"]) == {"S": {"READY": ("ON", "OFF")}}
+
+    def test_unclear_value_applies_to_every_probe_that_shows_it(self, tmp_path: Path):
+        t = _Rows()
+        t.read("system.snapshot", {"S": {"READY": "A"}})
+        seq = t.request("system.subscribe", "S")
+        t.notify("S", READY="B")
+        row = {"objnam": "S", "params": {"READY": "C"}}
+        t.respond("system.subscribe", seq, {"response": "200", "objectList": [row]})
+        t.reconnect()
+        t.read("system.snapshot", {"S": {"READY": "C"}})
+        t.read("system.subscribe", {"S": {"READY": "C"}}, ("S",))
+        (change,) = t.changes(tmp_path)
+        for probe in ("system.snapshot", "system.subscribe"):
+            result = change["probes"][probe]
+            assert result["changed"] == {}
+            values = [v["value"] for v in result["unclear"]["S"]["READY"]["before"]]
+            assert sorted(set(values)) == ["B", "C"]
+
+    def test_notified_key_missing_from_the_reads_is_reported(self, tmp_path: Path, capsys):
+        t = _Rows()
+        t.read("panels.snapshot", {"P": {}})
+        t.notify("P", READY="ON", OTHER="never asked for")
+        t.reconnect()
+        t.read("panels.snapshot", {"P": {}})
+        (change,) = t.changes(tmp_path)
+        assert change["probes"]["panels.snapshot"]["changed"] == {
+            "P": {"READY": {"before": "ON", "before_t": 3, "after_t": 7}}
+        }
+        assert 'P READY: "ON" (t=3) -> absent (t=7)' in capsys.readouterr().out
+
+    def test_missing_key_is_not_blamed_on_a_later_outage(self, tmp_path: Path):
+        t = _Rows()
+        t.read("system.snapshot", {"S": {"READY": "ON"}})
+        t.read("system.subscribe", {"S": {"READY": "ON"}}, ("S",))
+        t.reconnect()
+        t.read("system.snapshot", {"S": {}})
+        t.reconnect()
+        t.read("system.snapshot", {"S": {}})
+        t.read("system.subscribe", {"S": {}}, ("S",))
+        first, second = t.changes(tmp_path)
+        assert _values(first["probes"]["system.snapshot"]) == {"S": {"READY": ("ON", "absent")}}
+        assert all(not r["changed"] and not r["unclear"] for r in second["probes"].values())
+        assert set(second["probes"]) == {"system.snapshot", "system.subscribe"}
+
+    def test_only_the_first_answer_to_a_request_counts(self, tmp_path: Path):
+        t = _Rows()
+        seq = t.request("clock.snapshot", "INCR")
+        for value in ("1", "2"):
+            row = {"objnam": "C", "params": {"MIN": value}}
+            t.respond("clock.snapshot", seq, {"response": "200", "objectList": [row]})
+        t.reconnect()
+        t.read("clock.snapshot", {"C": {"MIN": "1"}})
+        (change,) = t.changes(tmp_path)
+        assert change["probes"]["clock.snapshot"]["changed"] == {}
+
+    def test_notification_before_a_query_is_older(self, tmp_path: Path):
+        t = _Rows()
+        t.notify("P", VER="0")
+        t.read("hardware.query", {"P": {"VER": "1"}})
+        t.reconnect()
+        t.read("hardware.query", {"P": {"VER": "1"}})
+        (change,) = t.changes(tmp_path)
+        assert change["probes"]["hardware.query"]["changed"] == {}
+
+    def test_queries_are_not_mixed_with_parameter_reads(self, tmp_path: Path):
+        """A GetQuery answer may write the same value in another form."""
+        t = _Rows()
+        t.read("hardware.query", {"P": {"VER": "1"}})
+        t.read("panels.snapshot", {"P": {"VER": "v1"}})
+        t.reconnect()
+        t.read("hardware.query", {"P": {"VER": "1"}})
+        t.read("panels.snapshot", {"P": {"VER": "v1"}})
+        (change,) = t.changes(tmp_path)
+        assert all(not r["changed"] and not r["unclear"] for r in change["probes"].values())
+        assert set(change["probes"]) == {"hardware.query", "panels.snapshot"}
+
+    def test_long_values_show_where_they_differ(self, tmp_path: Path, capsys):
+        t = _Rows()
+        t.read("panels.snapshot", {"P": {"LIST": "x" * 500 + "OLD" + "y" * 500}})
+        t.reconnect()
+        t.read("panels.snapshot", {"P": {"LIST": "x" * 500 + "NEW" + "y" * 500}})
+        t.changes(tmp_path)
+        (line,) = [x for x in capsys.readouterr().out.splitlines() if "P LIST:" in x]
+        before, after = line.split(" -> ")
+        assert "xOLDy" in before and "xNEWy" in after
+        assert len(line) < 600
+
+    def test_checklist_warns_that_it_repeats_values(self, tmp_path: Path):
+        t = _Rows()
+        t.read("clock.snapshot", {"C": {"MIN": "1"}})
+        t.changes(tmp_path)
+        steps = (tmp_path / "CHECKLIST-132.md").read_text().split("## Before posting")[1]
+        assert "Read the transcript and this file" in steps
+        assert "capture checklist t.jsonl" in steps
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            None,
+            {},
+            {"objectList": None},
+            {"objectList": "x"},
+            {"objectList": [None, 1, "x", [], {}, {"objnam": 1}, {"objnam": ["A"], "params": {}}]},
+            {"response": "400", "objectList": []},
+            {"response": ["200"], "objectList": []},
+        ],
+    )
+    def test_unreadable_answers_are_not_compared(self, payload: Any, tmp_path: Path):
+        good = {"A": {"READY": "ON"}}
+        t = _Rows()
+        t.read("panels.snapshot", good)
+        t.respond("modules.snapshot", t.request("modules.snapshot", "INCR"), payload)
+        t.add(type="notification", payload=payload)
+        t.reconnect()
+        t.respond("panels.snapshot", t.request("panels.snapshot", "INCR"), payload)
+        t.read("modules.snapshot", good)
+        (change,) = t.changes(tmp_path)
+        assert change["probes"] == {}
+        assert set(change["not_compared"]) == {"panels.snapshot", "modules.snapshot"}
+
+    def test_partly_readable_answer_reports_no_missing_objects(self, tmp_path: Path):
+        t = _Rows()
+        t.read("panels.snapshot", {"A": {"READY": "ON"}, "B": {"READY": "ON"}, "C": {}})
+        t.reconnect()
+        t.read("panels.snapshot", {"A": {"READY": "OFF"}, "B": ["odd"]})
+        (change,) = t.changes(tmp_path)
+        result = change["probes"]["panels.snapshot"]
+        assert _values(result) == {"A": {"READY": ("ON", "OFF")}}
+        assert result["disappeared"] == []
+        assert result["not_compared"] == ["B", "C"]
+        assert "not readable" in result["incomplete"]
+
+    def test_odd_records_do_not_raise(self, tmp_path: Path, capsys):
+        deep: Any = "x"
+        for _ in range(300):
+            deep = [deep]
+        t = _Rows()
+        t.read("panels.snapshot", {"A\n```": {"K\n": deep, "N": 1}})
+        t.respond("clock.snapshot", None, {"objectList": []})
+        t.respond("clock.snapshot", 999, {"objectList": []})
+        t.add(type="request", probe=["x"], payload={"objectList": [1, {"objnam": 2}]})
+        t.add(type="request", probe="unknown.probe", payload=[])
+        t.add(type="error", probe=None, kind=[])
+        t.add(type="event", event="reconnected", t=None, detail=None)
+        t.read("panels.snapshot", {"A\n```": {"K\n": [deep], "N": 2}})
+        (change,) = t.changes(tmp_path)
+        assert change["outage_seconds"] is None
+        assert "clock.snapshot" in change["not_compared"]
+        assert set(change["probes"]["panels.snapshot"]["changed"]["A\n```"]) == {"K\n", "N"}
+        assert "characters)" in capsys.readouterr().out
+        # Escaped names cannot close the checklist's code block early.
+        assert (tmp_path / "CHECKLIST-132.md").read_text().splitlines().count("```") == 1
+
+    def test_checklist_shows_only_the_probes_of_its_issue(self, tmp_path: Path):
+        t = _Rows()
+        t.read("clock.snapshot", {"C": {"MIN": "1"}})
+        t.read("schedules.snapshot", {"S": {"ACT": "OFF"}})
+        t.reconnect()
+        t.read("clock.snapshot", {"C": {"MIN": "2"}})
+        t.read("schedules.snapshot", {"S": {"ACT": "ON"}})
+        t.changes(tmp_path)
+        text = (tmp_path / "CHECKLIST-132.md").read_text()
+        section = text.split("## Changes across reconnects")[1].split("## Please")[0]
+        assert "clock.snapshot" in section
+        assert "schedules.snapshot" not in section

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ._probes import COMMON_MANUAL, ISSUES, PROBES
-from ._summary import summarize_transcript
+from ._summary import RECONNECT_NOTE, format_reconnect_change, summarize_transcript
 
 if TYPE_CHECKING:
     from ._transcript import Transcript
@@ -75,6 +75,12 @@ def render_checklists(transcript: Transcript, *, transcript_name: str) -> dict[i
                 lines.append(f"- t={event['t']} s: {event['event']}{extra}")
         else:
             lines.append("- none (the connection stayed up)")
+        if summary["reconnect_changes"]:
+            wanted = {probe.id for probe in PROBES if issue in probe.issues}
+            lines += ["", "## Changes across reconnects", "", RECONNECT_NOTE, "", "```text"]
+            for change in summary["reconnect_changes"]:
+                lines += format_reconnect_change(change, wanted)
+            lines.append("```")
         lines += ["", "## Please fill in before posting", ""]
         lines += [f"- [ ] {item}" for item in (*COMMON_MANUAL, *info.manual)]
         lines += [
@@ -83,8 +89,11 @@ def render_checklists(transcript: Transcript, *, transcript_name: str) -> dict[i
             "",
             f"- [ ] Run `python -m pyintellicenter.capture replay {transcript_name}` and "
             "confirm it prints `Redaction check: clean`.",
-            "- [ ] Read the transcript yourself. Equipment names (SNAME) are kept unless you "
-            "recorded with `--pseudonymize-names`.",
+            "- [ ] Read the transcript and this file yourself. Equipment names (SNAME) are kept "
+            "unless you recorded with `--pseudonymize-names`.",
+            "- [ ] This file can repeat values from the transcript. If you edited the transcript, "
+            f"run `python -m pyintellicenter.capture checklist {transcript_name}` again before "
+            "you fill in this file.",
             f"- [ ] Attach `{transcript_name}` and this file to {REPO}/issues/{issue}.",
             "",
         ]
