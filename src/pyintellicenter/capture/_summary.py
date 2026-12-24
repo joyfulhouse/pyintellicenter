@@ -100,7 +100,7 @@ _NO_SCOPE: _Scope = ("", ())
 
 # Probes whose answers show the same parameters in the same form.
 _PARAM_PROBES = {p.id for p in PROBES if p.command in {"GetParamList", "RequestParamList"}}
-_ABSENT: Any = object()
+_ABSENT: Any = object()  # the value of a key that was asked for but not in the answer
 
 
 @dataclass(slots=True)
@@ -186,7 +186,7 @@ class _Connection:
         self.probes: dict[str, _ProbeReads] = {}
         # Readable objects in record order, and whether a notification showed them.
         self.seen: list[tuple[bool, str, _Object]] = []
-        self._requests: dict[int, tuple[int, str, _Scope]] = {}
+        self._requests: dict[int, tuple[int, dict[str, Any]]] = {}
 
     def add(self, index: int, record: dict[str, Any]) -> None:
         kind = record.get("type")
@@ -209,12 +209,13 @@ class _Connection:
         if kind == "request":
             scope = _scope(record.get("payload"))
         elif request is not None:
-            _, probe, scope = request
+            asked, sent = request
+            probe, scope = sent.get("probe"), _scope(sent.get("payload"))
         if not isinstance(probe, str) or probe not in _PROBE_ORDER:
             return
         reads = self.probes.setdefault(probe, _ProbeReads())
         if kind == "request":
-            self._requests[record["seq"]] = (index, probe, scope)
+            self._requests[record["seq"]] = (index, record)
             reads.failed(scope, "no response recorded")
         elif kind == "probe_skipped":
             reads.failed(scope, f"not sent: {record.get('reason')}")
@@ -224,7 +225,8 @@ class _Connection:
         elif request is None:
             reads.failed(scope, "the response matches no request on this connection")
         else:
-            result = _read(request[0], index, record)
+            keys = _asked_keys(sent.get("payload")) if probe in _PARAM_PROBES else {}
+            result = _read(asked, index, record, keys)
             if isinstance(result, _Read):
                 reads.answered(scope, result)
                 if probe in _PARAM_PROBES:
@@ -249,6 +251,19 @@ def _scope(payload: Any) -> _Scope:
     return condition if isinstance(condition, str) else "", tuple(names)
 
 
+def _asked_keys(payload: Any) -> dict[str, list[str]]:
+    """Return ``{objnam: keys}`` of a parameter request."""
+    entries = payload.get("objectList") if isinstance(payload, dict) else None
+    asked: dict[str, list[str]] = {}
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict) and isinstance(entry.get("objnam"), str):
+            keys = entry.get("keys")
+            asked.setdefault(entry["objnam"], []).extend(
+                key for key in (keys if isinstance(keys, list) else []) if isinstance(key, str)
+            )
+    return asked
+
+
 def _is_wildcard(scope: _Scope) -> bool:
     return "INCR" in scope[1] or "ALL" in scope[1]
 
@@ -263,7 +278,9 @@ def _object_rows(rows: Iterable[Any]) -> Iterable[tuple[str | None, dict[str, An
         )
 
 
-def _read(asked: int, index: int, record: dict[str, Any]) -> _Read | str:
+def _read(
+    asked: int, index: int, record: dict[str, Any], keys: dict[str, list[str]]
+) -> _Read | str:
     """Return the objects of a response, or why it cannot be compared."""
     payload = record.get("payload")
     rows = _rows(payload)
@@ -286,6 +303,11 @@ def _read(asked: int, index: int, record: dict[str, Any]) -> _Read | str:
             known.params.update(params)
     if rows and not read.objects:
         return "the answer has no readable objects"
+    everywhere = [*keys.get("INCR", ()), *keys.get("ALL", ())]
+    for objnam, obj in read.objects.items():
+        if obj.params is not None:
+            for key in (*everywhere, *keys.get(objnam, ())):
+                obj.params.setdefault(key, _ABSENT)
     return read
 
 
@@ -303,7 +325,8 @@ def _reconnect_changes(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     For every ``reconnected`` event, each probe's last successful read before
     it is compared with the probe's first successful read after it. If a later
     notification, or a later read by another parameter probe, showed another
-    value before the disconnect, that value counts. Whether an object exists
+    value before the disconnect, that value counts. A key that was asked for
+    but is not in the answer counts as absent. Whether an object exists
     is judged from the probe's own reads.
 
     A notification recorded between a request and its response may be older or
@@ -317,11 +340,12 @@ def _reconnect_changes(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     - ``t`` and ``outage_seconds`` of the reconnect;
     - ``probes``: ``{probe: result}`` for the probes read on both sides, with
       ``changed`` (``{objnam: {key: {"before", "before_t", "after",
-      "after_t"}}}``, one side left out if the key was absent there),
+      "after_t"}}}``, without the value of a side where the key was absent),
       ``unclear`` (``{objnam: {key: {"before": [{"value", "t"}], "after",
-      "after_t"}}}``, see above), ``appeared`` and ``disappeared`` objects, ``not_compared`` objects (on
-      one side only, but the other side did not ask for them or could not be
-      read) and ``incomplete`` (why part of a read is missing, or None);
+      "after_t"}}}``, see above), ``appeared`` and ``disappeared`` objects,
+      ``not_compared`` objects (on one side only, but the other side did not
+      ask for them or could not be read) and ``incomplete`` (why part of a
+      read is missing, or None);
     - ``not_compared``: ``{probe: reason}`` for the other probes.
     """
     connections = [_Connection()]
@@ -406,6 +430,11 @@ def _compare(before: _View, after: _View, seen: _SeenValues) -> dict[str, Any]:
     return result
 
 
+def _side(name: str, value: Any, t: Any, t_name: str | None = None) -> dict[str, Any]:
+    side = {t_name or f"{name}_t": t}
+    return side if value is _ABSENT else {name: value, **side}
+
+
 def _changed_params(
     old: _Object, new: _Object, seen: dict[str, list[_Seen]]
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -419,20 +448,12 @@ def _changed_params(
         # Add the probe's own read, unless it is listed already or something is newer.
         if all(value.asked <= own.index != value.index for value in last):
             last.append(own)
-        after = {"after": new.params[key], "after_t": new.t} if key in new.params else {}
+        after = _side("after", new.params.get(key, _ABSENT), new.t)
         latest = max(last, key=lambda value: value.index)
         if any(value.value != latest.value for value in last):
-            unclear[key] = {
-                "before": [
-                    {"t": value.t} | ({} if value.value is _ABSENT else {"value": value.value})
-                    for value in last
-                ],
-                **after,
-            }
-            continue
-        before = {} if latest.value is _ABSENT else {"before": latest.value, "before_t": latest.t}
-        if not before or not after or before["before"] != after["after"]:
-            changed[key] = before | after
+            unclear[key] = {"before": [_side("value", v.value, v.t, "t") for v in last], **after}
+        elif latest.value != new.params.get(key, _ABSENT):
+            changed[key] = _side("before", latest.value, latest.t) | after
     return changed, unclear
 
 
@@ -449,7 +470,7 @@ def _shown(values: list[tuple[Any, Any]]) -> list[str]:
     shown = []
     for text, (_, t) in zip(texts, values, strict=True):
         if not text:
-            shown.append("absent")
+            shown.append(f"absent (t={t})")
             continue
         if len(text) > 200:
             part = f"{'...' if start else ''}{text[start : start + 200]}"

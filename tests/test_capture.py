@@ -1351,7 +1351,10 @@ class TestReconnectChanges:
         (change,) = t.changes(tmp_path)
         result = change["probes"]["panels.snapshot"]
         assert result["changed"] == {
-            "A": {"NEW": {"after": None, "after_t": 6}, "OLD": {"before": None, "before_t": 2}}
+            "A": {
+                "NEW": {"before_t": 2, "after": None, "after_t": 6},
+                "OLD": {"before": None, "before_t": 2, "after_t": 6},
+            }
         }
         assert (result["appeared"], result["disappeared"]) == (["FRESH"], ["GONE"])
         assert (result["not_compared"], result["incomplete"]) == ([], None)
@@ -1460,7 +1463,7 @@ class TestReconnectChanges:
         }
         shown = capsys.readouterr().out
         assert f'C MIN: "2" (t=2) or "1" (t=3), order unknown -> "{after}" (t=7)' in shown
-        assert 'C DAY: "MON" (t=2) or absent, order unknown -> "TUE" (t=7)' in shown
+        assert 'C DAY: "MON" (t=2) or absent (t=3), order unknown -> "TUE" (t=7)' in shown
         assert "No difference" not in shown
 
     def test_later_notification_settles_an_unclear_value(self, tmp_path: Path):
@@ -1505,6 +1508,52 @@ class TestReconnectChanges:
             assert result["changed"] == {}
             values = [v["value"] for v in result["unclear"]["S"]["READY"]["before"]]
             assert sorted(set(values)) == ["B", "C"]
+
+    def test_notified_key_missing_from_the_reads_is_reported(self, tmp_path: Path, capsys):
+        t = _Rows()
+        t.read("panels.snapshot", {"P": {}})
+        t.notify("P", READY="ON", OTHER="never asked for")
+        t.reconnect()
+        t.read("panels.snapshot", {"P": {}})
+        (change,) = t.changes(tmp_path)
+        assert change["probes"]["panels.snapshot"]["changed"] == {
+            "P": {"READY": {"before": "ON", "before_t": 3, "after_t": 7}}
+        }
+        assert 'P READY: "ON" (t=3) -> absent (t=7)' in capsys.readouterr().out
+
+    def test_missing_key_is_not_blamed_on_a_later_outage(self, tmp_path: Path):
+        t = _Rows()
+        t.read("system.snapshot", {"S": {"READY": "ON"}})
+        t.read("system.subscribe", {"S": {"READY": "ON"}}, ("S",))
+        t.reconnect()
+        t.read("system.snapshot", {"S": {}})
+        t.reconnect()
+        t.read("system.snapshot", {"S": {}})
+        t.read("system.subscribe", {"S": {}}, ("S",))
+        first, second = t.changes(tmp_path)
+        assert _values(first["probes"]["system.snapshot"]) == {"S": {"READY": ("ON", "absent")}}
+        assert all(not r["changed"] and not r["unclear"] for r in second["probes"].values())
+        assert set(second["probes"]) == {"system.snapshot", "system.subscribe"}
+
+    def test_only_the_first_answer_to_a_request_counts(self, tmp_path: Path):
+        t = _Rows()
+        seq = t.request("clock.snapshot", "INCR")
+        for value in ("1", "2"):
+            row = {"objnam": "C", "params": {"MIN": value}}
+            t.respond("clock.snapshot", seq, {"response": "200", "objectList": [row]})
+        t.reconnect()
+        t.read("clock.snapshot", {"C": {"MIN": "1"}})
+        (change,) = t.changes(tmp_path)
+        assert change["probes"]["clock.snapshot"]["changed"] == {}
+
+    def test_notification_before_a_query_is_older(self, tmp_path: Path):
+        t = _Rows()
+        t.notify("P", VER="0")
+        t.read("hardware.query", {"P": {"VER": "1"}})
+        t.reconnect()
+        t.read("hardware.query", {"P": {"VER": "1"}})
+        (change,) = t.changes(tmp_path)
+        assert change["probes"]["hardware.query"]["changed"] == {}
 
     def test_queries_are_not_mixed_with_parameter_reads(self, tmp_path: Path):
         """A GetQuery answer may write the same value in another form."""

@@ -140,7 +140,8 @@ If the connection dropped during the capture, `replay` and the checklists also
 list the changes across each reconnect: values that differ, fields and objects
 that are only in one of the two reads, and reads that could not be compared.
 The last value seen before the drop, in a read or a notification, is compared
-with the first read after it. A difference doesn't show what caused it. Clocks
+with the first read after it. A field that was asked for but is missing from an
+answer counts as absent. `GetQuery` answers are not compared with other reads. A difference doesn't show what caused it. Clocks
 always move, and anything can change while the connection is down. If a
 notification arrived while a read was waiting for its answer and the two
 disagree, both values are listed with "order unknown". Redacted
