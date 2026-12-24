@@ -120,6 +120,9 @@ def _mac_key(value: str) -> str:
 
 REDACTED = "<redacted>"
 
+# Ordinary text settles in two passes. The cap bounds the work on crafted text.
+_MAX_PASSES = 8
+
 
 def _credential_marker(value: Any) -> Any:
     if value is None:
@@ -209,11 +212,15 @@ class Redactor:
 
         Repeats until nothing changes, because replacing one identifier can
         expose another that was joined to it. The result therefore always
-        passes the same patterns in :func:`scan_for_leaks`.
+        passes the same patterns in :func:`scan_for_leaks`. Text that is still
+        changing after ``_MAX_PASSES`` is replaced as a whole.
         """
-        while (redacted := self._text(value, addresses=addresses)) != value:
+        for _ in range(_MAX_PASSES):
+            redacted = self._text(value, addresses=addresses)
+            if redacted == value:
+                return value
             value = redacted
-        return value
+        return REDACTED
 
     def _text(self, value: str, *, addresses: bool) -> str:
         if self._host_name is not None:
