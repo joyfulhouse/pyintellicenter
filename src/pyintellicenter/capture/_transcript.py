@@ -9,8 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any
 
-import orjson
-
+from .._json import JSONDecodeError, dumps, loads
 from ._redact import Redactor, find_user_objnams, scan_for_leaks
 
 FORMAT = "pyintellicenter-capture"
@@ -71,8 +70,8 @@ def load_transcript(path: str | Path) -> Transcript:
         if not line.strip():
             continue
         try:
-            parsed.append((number, orjson.loads(line)))
-        except orjson.JSONDecodeError as err:
+            parsed.append((number, loads(line)))
+        except JSONDecodeError as err:
             raise TranscriptError(f"{path}: line {number}: invalid JSON: {err.msg}") from err
     if not parsed:
         raise TranscriptError(f"{path}: empty transcript")
@@ -144,5 +143,5 @@ class TranscriptWriter:
 
     def _emit(self, record: dict[str, Any]) -> None:
         redacted = self._redactor.redact(record)
-        self._stream.write(orjson.dumps(redacted) + b"\n")
+        self._stream.write(dumps(redacted) + b"\n")
         self._stream.flush()

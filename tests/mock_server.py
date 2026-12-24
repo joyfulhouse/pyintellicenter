@@ -8,10 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from typing import Any
-
-import orjson
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -164,7 +163,7 @@ class MockIntelliCenterServer:
 
     async def _broadcast(self, msg: dict[str, Any]) -> None:
         """Broadcast a message to all connected clients."""
-        data = orjson.dumps(msg) + b"\r\n"
+        data = json.dumps(msg).encode() + b"\r\n"
         for writer in self._clients[:]:  # Copy list to avoid modification during iteration
             try:
                 writer.write(data)
@@ -189,12 +188,12 @@ class MockIntelliCenterServer:
                     break
 
                 try:
-                    msg = orjson.loads(line)
+                    msg = json.loads(line)
                     response = await self._process_message(msg)
                     if response:
-                        writer.write(orjson.dumps(response) + b"\r\n")
+                        writer.write(json.dumps(response).encode() + b"\r\n")
                         await writer.drain()
-                except orjson.JSONDecodeError:
+                except json.JSONDecodeError:
                     _LOGGER.error("Invalid JSON received: %s", line)
         except asyncio.CancelledError:
             pass

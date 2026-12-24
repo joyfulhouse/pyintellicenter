@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Replace `orjson` with Python's built-in `json`. Every `orjson` release that
+  the library allowed has security advisories without a fix (#161). Decoded
+  frames keep the same Python types, and malformed frames are still rejected.
+
+### Changed
+
+- Values in a request must now be plain JSON types (strings, numbers, booleans,
+  `None`, dicts, lists and tuples). `orjson` also converted datetimes, UUIDs,
+  dataclasses and plain enums, which now raise `TypeError`, as do `NaN` and
+  infinity, which it sent as `null`. Dict keys that are numbers become strings
+  instead of raising. Nothing in this library sent such values.
+
 ## [0.5.0] - 2026-12-23
 
 First stable release of the capture tool and the read-only observations from

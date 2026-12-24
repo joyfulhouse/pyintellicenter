@@ -6,12 +6,12 @@ All servers are local fakes, not physical firmware validation.
 """
 
 import asyncio
+import json
 import math
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import orjson
 import pytest
 from websockets.asyncio.server import serve
 
@@ -109,14 +109,14 @@ class AliasServer(MockIntelliCenterServer):
     async def _broadcast(self, msg):
         await super()._broadcast(msg)
         for websocket in self.websockets:
-            await websocket.send(orjson.dumps(msg).decode())
+            await websocket.send(json.dumps(msg))
 
     async def websocket_client(self, websocket):
         self.websockets.append(websocket)
         try:
             async for packet in websocket:
-                response = await self._process_message(orjson.loads(packet))
-                await websocket.send(orjson.dumps(response).decode())
+                response = await self._process_message(json.loads(packet))
+                await websocket.send(json.dumps(response))
         finally:
             self.websockets.remove(websocket)
 
